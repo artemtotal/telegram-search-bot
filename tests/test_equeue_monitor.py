@@ -272,11 +272,29 @@ class EqueueSightingsTests(unittest.TestCase):
 
         self.assertIn("ни разу", text)
 
+    def test_stale_alert_quiet_on_sat_sun_mon_berlin(self):
+        from datetime import datetime
+        for day, quiet in ((27, False), (28, True), (29, True), (30, True)):
+            with mock.patch.object(self.monitor, "utc_now", return_value=datetime(2026, 11, day, 12, 0)):
+                self.assertEqual(self.monitor._stale_alert_quiet_day(), quiet, day)
+        with mock.patch.object(self.monitor, "utc_now", return_value=datetime(2026, 12, 1, 12, 0)):
+            self.assertFalse(self.monitor._stale_alert_quiet_day())
+
+    def test_stale_alert_silent_on_quiet_day(self):
+        self._add_sighting(self.monitor.utc_now() - timedelta(hours=60))
+        bot = mock.Mock()
+
+        with mock.patch.object(self.monitor, "ADMIN_ID", 312029534),              mock.patch.object(self.monitor, "_stale_alert_quiet_day", return_value=True):
+            self.monitor._notify_admin_stale(bot)
+
+        bot.send_message.assert_not_called()
+
     def test_a_long_quiet_stretch_alerts_the_admin(self):
         self._add_sighting(self.monitor.utc_now() - timedelta(hours=30))
         bot = mock.Mock()
 
-        with mock.patch.object(self.monitor, "ADMIN_ID", 312029534):
+        with mock.patch.object(self.monitor, "ADMIN_ID", 312029534), \
+             mock.patch.object(self.monitor, "_stale_alert_quiet_day", return_value=False):
             self.monitor._notify_admin_stale(bot)
 
         bot.send_message.assert_called_once()
@@ -297,7 +315,7 @@ class EqueueSightingsTests(unittest.TestCase):
 
         # Проверки идут каждые 15 минут - без кулдауна это был бы поток
         # одинаковых сообщений весь день.
-        with mock.patch.object(self.monitor, "ADMIN_ID", 312029534):
+        with mock.patch.object(self.monitor, "ADMIN_ID", 312029534),              mock.patch.object(self.monitor, "_stale_alert_quiet_day", return_value=False):
             for _ in range(4):
                 self.monitor._notify_admin_stale(bot)
 

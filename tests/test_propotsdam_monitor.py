@@ -202,8 +202,8 @@ class ProPotsdamMonitorTests(unittest.TestCase):
 
         self.assertIn('login required', str(caught.exception))
 
-    def _run_empty_scan(self, context, last_seen, last_alert=None):
-        with mock.patch.object(propotsdam_monitor, 'PROPOTSDAM_CHECK_ENABLED', True), \
+    def _run_empty_scan(self, context, last_seen, last_alert=None, quiet_day=False):
+        with mock.patch.object(propotsdam_monitor, 'PROPOTSDAM_CHECK_ENABLED', True),              mock.patch.object(propotsdam_monitor, '_empty_alert_quiet_day', return_value=quiet_day), \
              mock.patch.object(propotsdam_monitor, 'ADMIN_ID', 312029534), \
              mock.patch.object(propotsdam_monitor, '_request_scan', return_value=[]), \
              mock.patch.object(propotsdam_store, 'upsert_listings', return_value=0), \
@@ -227,6 +227,26 @@ class ProPotsdamMonitorTests(unittest.TestCase):
         self.assertEqual(context.bot.messages[0]['chat_id'], 312029534)
         self.assertIn('ни одной квартиры', context.bot.messages[0]['text'])
         record_empty_alert.assert_called_once_with()
+
+    def test_empty_alert_quiet_on_sat_sun_mon_berlin(self):
+        from datetime import datetime
+        # 2026-11-28 сб, 29 вс, 30 пн, 12-01 вт, 11-27 пт; 22:30 UTC в воскресенье = уже пн по Берлину
+        for day, quiet in ((27, False), (28, True), (29, True), (30, True)):
+            with mock.patch.object(propotsdam_store, 'utc_now', return_value=datetime(2026, 11, day, 12, 0)):
+                self.assertEqual(propotsdam_monitor._empty_alert_quiet_day(), quiet, day)
+        with mock.patch.object(propotsdam_store, 'utc_now', return_value=datetime(2026, 12, 1, 12, 0)):
+            self.assertFalse(propotsdam_monitor._empty_alert_quiet_day())
+        with mock.patch.object(propotsdam_store, 'utc_now', return_value=datetime(2026, 11, 30, 23, 30)):
+            self.assertFalse(propotsdam_monitor._empty_alert_quiet_day())  # 00:30 вт по Берлину
+
+    def test_prolonged_emptiness_silent_on_quiet_day(self):
+        context = FakeContext()
+        stale = propotsdam_store.utc_now() - timedelta(hours=60)
+        result, record_empty_alert = self._run_empty_scan(context, stale, quiet_day=True)
+
+        self.assertEqual(result['empty_alerted'], 0)
+        self.assertEqual(context.bot.messages, [])
+        record_empty_alert.assert_not_called()
 
     def test_short_emptiness_is_not_alerted(self):
         context = FakeContext()

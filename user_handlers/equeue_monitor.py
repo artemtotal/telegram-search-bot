@@ -587,6 +587,15 @@ def _send_manual_check_report(bot, chat_id: int, payload: Dict[str, object]) -> 
         logger.exception("Could not send the DP Document manual check report")
 
 
+# 29.11.2026: по просьбе Артёма «давно не було вільних термінів» не шлём в сб, вс и пн
+# (по Берлину). Первый возможный показ - вторник. Аварийные сообщения не затронуты.
+STALE_ALERT_QUIET_WEEKDAYS = (5, 6, 0)
+
+
+def _stale_alert_quiet_day() -> bool:
+    return _to_berlin(utc_now()).weekday() in STALE_ALERT_QUIET_WEEKDAYS
+
+
 def _notify_admin_stale(bot) -> None:
     """Попереджає, коли вільних термінів не бачили довше за STALE_AFTER.
 
@@ -595,7 +604,7 @@ def _notify_admin_stale(bot) -> None:
     `_notify_admin_error`. Тиша може бути й правдою - місць справді нема, -
     тому текст пропонує перевірити, а не стверджує поломку.
     """
-    if not ADMIN_ID:
+    if not ADMIN_ID or _stale_alert_quiet_day():
         return
     now = utc_now()
     found = recent_sightings(limit=1)

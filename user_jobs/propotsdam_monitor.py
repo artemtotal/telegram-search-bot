@@ -4,7 +4,7 @@ import html
 import logging
 import os
 import time
-from datetime import timedelta
+from datetime import timedelta, timezone
 from threading import Lock
 from typing import Dict, List, Optional
 
@@ -239,6 +239,18 @@ def _notify_admin_error(bot, error: Exception, previous_status: Dict) -> bool:
         return False
 
 
+# 29.11.2026: по просьбе Артёма предупреждение «ни одной квартиры» не шлём в сб, вс и пн
+# (по Берлину): на выходных портал новое не выкладывает. Первый возможный показ - вторник.
+EMPTY_ALERT_QUIET_WEEKDAYS = (5, 6, 0)
+
+
+def _empty_alert_quiet_day() -> bool:
+    from zoneinfo import ZoneInfo
+
+    now = propotsdam_store.utc_now().replace(tzinfo=timezone.utc)
+    return now.astimezone(ZoneInfo("Europe/Berlin")).weekday() in EMPTY_ALERT_QUIET_WEEKDAYS
+
+
 def _maybe_alert_prolonged_empty(bot) -> bool:
     """Warn when the portal has been empty for implausibly long.
 
@@ -247,6 +259,8 @@ def _maybe_alert_prolonged_empty(bot) -> bool:
     result, so a silent breakage is indistinguishable from a quiet week. Once the portal
     has been empty longer than apartments realistically stay unavailable, say so.
     """
+    if _empty_alert_quiet_day():
+        return False
     last_seen = propotsdam_store.latest_listing_seen_at()
     if last_seen is None:
         return False
