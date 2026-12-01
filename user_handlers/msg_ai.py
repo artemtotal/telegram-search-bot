@@ -1446,7 +1446,11 @@ def _normalize_query(query: str) -> str:
         f"- Без вступу і пояснень. Мова — як у питанні.\n\n"
         f"Повідомлення: {query}"
     )
-    normalized = _call_ai(prompt, max_tokens=100, timeout=15)
+    # 01.12.2026: простий переказ питання - швидка модель (~1-2 с), а не
+    # міркуюча комбінація AI_MODEL (до 15 с, коли шлюз завантажений).
+    normalized = _call_ai(prompt, max_tokens=100, timeout=10, model=FAST_AI_MODEL)
+    if not normalized or normalized == "RATE_LIMIT":
+        normalized = _call_ai(prompt, max_tokens=100, timeout=15)
     if normalized and normalized != "RATE_LIMIT":
         normalized = normalized.strip().strip('"')
         logger.info(f"Normalized query: {normalized!r}")
