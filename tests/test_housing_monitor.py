@@ -3511,7 +3511,7 @@ class HousingAccessExpiryTests(unittest.TestCase):
         self.assertIn('безкоштовно', update.callback_query.edit_message_text.call_args.args[0])
         context.bot.send_message.assert_not_called()
 
-    def test_check_access_expiry_warns_the_user_and_the_admin_once(self):
+    def test_check_access_expiry_warns_the_user_and_queues_the_admin_line_once(self):
         expires_at = datetime.utcnow() + timedelta(days=2)
         context = SimpleNamespace(bot=mock.Mock())
 
@@ -3525,17 +3525,20 @@ class HousingAccessExpiryTests(unittest.TestCase):
                  housing_monitor.housing_access_store, 'list_expiring_soon', side_effect=fake_expiring_soon,
              ), \
              mock.patch.object(housing_monitor.housing_access_store, 'list_expired', return_value=[]), \
+             mock.patch.object(housing_monitor.housing_leave, 'record') as record, \
              mock.patch.object(housing_monitor.housing_access_store, 'mark_notice_sent') as mark_sent:
             housing_monitor.check_access_expiry(context)
 
         calls = {call.kwargs['chat_id']: call for call in context.bot.send_message.call_args_list}
         self.assertIn(777, calls)
+        # 01.12.2026: адміну окремого повідомлення нема, лише запис для вечірнього зведення.
+        record.assert_called_once_with(777, housing_monitor.housing_leave.ACCESS_EXPIRING, had_filters=False)
         user_callbacks = [
             b.callback_data for row in calls[777].kwargs['reply_markup'].inline_keyboard for b in row
         ]
         self.assertIn('housing:access_continue:777', user_callbacks)
         self.assertIn('housing:access_stop:777', user_callbacks)
-        self.assertIn(312029534, calls)
+        self.assertNotIn(312029534, calls)
         mark_sent.assert_called_once_with(777)
 
     def test_check_access_expiry_moves_paid_access_to_the_free_tier_once_the_date_has_passed(self):
@@ -3553,11 +3556,13 @@ class HousingAccessExpiryTests(unittest.TestCase):
              mock.patch.object(housing_monitor.housing_access_store, 'list_expired', side_effect=fake_expired), \
              mock.patch.object(housing_monitor.housing_access_store, 'set_active') as set_active, \
              mock.patch.object(housing_monitor.housing_access_store, 'revoke_access') as revoke, \
+             mock.patch.object(housing_monitor.housing_leave, 'record') as record, \
              mock.patch.object(housing_monitor, '_set_all_filters_active_for_user', return_value=3) as set_filters_active, \
              mock.patch.object(housing_monitor, '_delete_all_filters_for_user') as delete_filters:
             housing_monitor.check_access_expiry(context)
 
         set_active.assert_called_once_with(888, False)
+        record.assert_called_once_with(888, housing_monitor.housing_leave.ACCESS_EXPIRED, had_filters=False)
         # The filters keep working on the free tier - nothing paused, nothing deleted.
         set_filters_active.assert_not_called()
         revoke.assert_not_called()

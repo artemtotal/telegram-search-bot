@@ -12,10 +12,12 @@ from typing import Dict, List, Optional
 from telegram import Update
 from telegram.ext import CallbackContext, ChatMemberHandler
 
-from database import DBSession, HousingLeaveEvent
+from database import DBSession, HousingAccessUser, HousingLeaveEvent
 
 logger = logging.getLogger(__name__)
 SHOWN = 10
+ACCESS_EXPIRING = "access_expiring"   # 01.12.2026: за 3 дні кінець платного доступу (дата - з housing_access_user)
+ACCESS_EXPIRED = "access_expired"     # 01.12.2026: платний доступ закінчився, людина на безкоштовному рівні
 
 
 def _has_filters(user_id: int) -> bool:
@@ -113,4 +115,53 @@ def summary_lines(bot, since: datetime, until: datetime, display_name) -> List[s
         lines.append(names(found))
     if back:
         lines.append(f"↩️ Повернулись (розблокували): <b>{len(back)}</b>")
+    lines += access_lines(bot, evs, display_name)
+    return lines
+
+
+def _access_expires_at(user_id: int) -> Optional[datetime]:
+    session = DBSession()
+    try:
+        row = session.query(HousingAccessUser).filter(HousingAccessUser.user_id == int(user_id)).first()
+        return row.expires_at if row else None
+    except Exception:
+        logger.exception("Could not read the access expiry of %s", user_id)
+        return None
+    finally:
+        session.close()
+
+
+def access_lines(bot, evs: List[Dict], display_name) -> List[str]:
+    """01.12.2026 (Артём): розділ «Доступ» - кінець платного доступу та попередження за 3 дні.
+
+    Раніше обидва йшли адміну окремими повідомленнями. Людям їхні повідомлення йдуть як і йшли.
+    """
+    ended = list({e["user_id"]: e for e in evs if e["kind"] == ACCESS_EXPIRED}.values())
+    soon = list({e["user_id"]: e for e in evs if e["kind"] == ACCESS_EXPIRING}.values())
+    if not ended and not soon:
+        return []
+
+    def label(e, with_date: bool) -> str:
+        try:
+            name = display_name(bot.get_chat(e["user_id"]))
+        except Exception:
+            name = str(e["user_id"])
+        text = f"   {html.escape(name)} · <code>{e['user_id']}</code>"
+        if with_date:
+            until = _access_expires_at(e["user_id"])
+            if until:
+                text += f" (до {until.strftime('%d.%m.%Y')})"
+        return text
+
+    lines = ["", "💎 <b>Доступ</b>"]
+    if ended:
+        lines.append(f"🆓 Платний доступ закінчився (тепер безкоштовний рівень): <b>{len(ended)}</b>")
+        lines += [label(e, False) for e in ended[:SHOWN]]
+        if len(ended) > SHOWN:
+            lines.append(f"   …і ще {len(ended) - SHOWN}")
+    if soon:
+        lines.append(f"⏳ Закінчується за 3 дні: <b>{len(soon)}</b>")
+        lines += [label(e, True) for e in soon[:SHOWN]]
+        if len(soon) > SHOWN:
+            lines.append(f"   …і ще {len(soon) - SHOWN}")
     return lines

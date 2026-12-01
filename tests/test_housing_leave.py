@@ -68,6 +68,52 @@ class HousingLeaveTest(unittest.TestCase):
     def test_quiet_day(self):
         self.assertIsNone(housing_monitor.filter_summary_text(self.bot, *self.window()))
 
+    def test_access_section_in_summary(self):
+        from database import HousingAccessUser
+        s = housing_leave.DBSession()
+        s.add(HousingAccessUser(user_id=444, display_name="X", active=True, expires_at=datetime(2026, 12, 3),
+                               created_at=datetime(2026, 11, 1), updated_at=datetime(2026, 11, 1)))
+        s.commit()
+        s.close()
+        housing_leave.record(444, housing_leave.ACCESS_EXPIRING, had_filters=False)
+        housing_leave.record(555, housing_leave.ACCESS_EXPIRED, had_filters=False)
+        text = housing_monitor.filter_summary_text(self.bot, *self.window())
+        self.assertIn("💎 <b>Доступ</b>", text)
+        self.assertIn("Платний доступ закінчився (тепер безкоштовний рівень): <b>1</b>", text)
+        self.assertIn("U555 · <code>555</code>", text)
+        self.assertIn("Закінчується за 3 дні: <b>1</b>", text)
+        self.assertIn("<code>444</code> (до 03.12.2026)", text)
+
+    def test_no_access_section_without_events(self):
+        housing_leave.record(222, "blocked", had_filters=False)
+        text = housing_monitor.filter_summary_text(self.bot, *self.window())
+        self.assertNotIn("Доступ</b>", text)
+
+    def test_expiry_job_sends_nothing_to_admin(self):
+        from user_jobs import housing_access_store as store
+        bot = mock.MagicMock()
+        with mock.patch.object(housing_monitor, "ADMIN_ID", 1), \
+                mock.patch.object(housing_monitor.housing_payment, "expire_provisional"), \
+                mock.patch.object(housing_monitor.housing_winback, "expire_gifts"), \
+                mock.patch.object(housing_monitor.housing_pay_report, "warning_message", return_value=None), \
+                mock.patch.object(store, "list_expiring_soon", side_effect=lambda within_days, trial: (
+                    [{"user_id": 7, "display_name": "A", "expires_at": datetime(2026, 12, 3)}] if not trial else [])), \
+                mock.patch.object(store, "mark_notice_sent"), \
+                mock.patch.object(store, "list_expired", return_value=[]):
+            housing_monitor.check_access_expiry(SimpleNamespace(bot=bot))
+        targets = [c.kwargs.get("chat_id") for c in bot.send_message.call_args_list]
+        self.assertEqual(targets, [7])   # людині - як раніше, адміну (1) - нічого
+        self.assertEqual([e["kind"] for e in housing_leave.events(*self.window())], [housing_leave.ACCESS_EXPIRING])
+
+    def test_downgrade_records_event_not_admin_message(self):
+        bot = mock.MagicMock()
+        with mock.patch.object(housing_monitor, "ADMIN_ID", 1), \
+                mock.patch.object(housing_monitor.housing_access_store, "set_active"), \
+                mock.patch.object(housing_monitor.housing_pay_report, "ended_addition", return_value=None):
+            housing_monitor._downgrade_to_free(bot, 9, trial=False)
+        self.assertEqual([c.kwargs.get("chat_id") for c in bot.send_message.call_args_list], [9])
+        self.assertEqual([e["kind"] for e in housing_leave.events(*self.window())], [housing_leave.ACCESS_EXPIRED])
+
 
 if __name__ == "__main__":
     unittest.main()

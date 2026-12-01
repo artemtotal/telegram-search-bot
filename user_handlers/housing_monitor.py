@@ -2646,16 +2646,9 @@ def _downgrade_to_free(bot, user_id: int, trial: bool) -> None:
         bot.send_message(chat_id=user_id, text=text, reply_markup=keyboard, parse_mode=parse_mode)
     except Exception:
         logger.exception("Could not tell user %s they are on the free tier now", user_id)
-    if ADMIN_ID:
-        what = "Тріал" if trial else "Платний доступ"
-        try:
-            bot.send_message(
-                chat_id=ADMIN_ID,
-                text=f"🆓 {what} користувача {user_id} закінчився — тепер безкоштовний рівень "
-                     f"(фільтри працюють, затримка {housing_tier.free_delay_hours()} год).",
-            )
-        except Exception:
-            logger.exception("Could not notify admin about user %s dropping to the free tier", user_id)
+    if not trial:
+        # 01.12.2026: адміну окремого повідомлення нема - рядок у вечірньому зведенні (housing_leave.access_lines).
+        housing_leave.record(user_id, housing_leave.ACCESS_EXPIRED, had_filters=False)
 
 
 def _resolve_access_request(update: Update, context: CallbackContext, grant: bool) -> None:
@@ -3239,18 +3232,8 @@ def check_access_expiry(context) -> None:
                 )
         except Exception:
             logger.exception("Could not send the expiry warning to user %s", target_id)
-        if ADMIN_ID:
-            try:
-                bot.send_message(
-                    chat_id=ADMIN_ID,
-                    text=(
-                        f"⏳ У користувача {html.escape(name) or target_id} ({target_id}) "
-                        f"через 3 дні закінчується доступ до моніторингу житла (до {expires_str})."
-                    ),
-                    parse_mode="HTML",
-                )
-            except Exception:
-                logger.exception("Could not notify admin about expiring access for user %s", target_id)
+        # 01.12.2026: адміну окремого повідомлення нема - рядок у вечірньому зведенні (housing_leave.access_lines).
+        housing_leave.record(target_id, housing_leave.ACCESS_EXPIRING, had_filters=False)
         housing_access_store.mark_notice_sent(target_id)
 
     for row in housing_access_store.list_expiring_soon(within_days=TRIAL_WARNING_DAYS, trial=True):
