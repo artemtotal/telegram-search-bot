@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from telegram import Update
-from telegram.ext import CallbackContext, ChatMemberHandler
+from telegram.ext import CallbackContext, ChatMemberHandler, TypeHandler
 
 from database import DBSession, HousingAccessUser, HousingLeaveEvent
 
@@ -54,8 +54,26 @@ def on_my_chat_member(update: Update, context: CallbackContext) -> None:
         record(m.chat.id, "blocked")
     elif old == "kicked" and new == "member":
         record(m.chat.id, "unblocked")
+    if new == "kicked":
+        _tier().note_gone(m.chat.id)
+    elif new == "member":
+        _tier().clear_gone(m.chat.id)
 
 
+def _tier():
+    from user_jobs import housing_tier  # noqa: PLC0415 - цикл імпортів
+    return housing_tier
+
+
+def on_any_update(update: Update, context: CallbackContext) -> None:
+    """01.12.2026: людина сама написала боту в особисті - їй знову можна слати квартири."""
+    user = update.effective_user
+    chat = update.effective_chat
+    if user and chat and chat.type == "private":
+        _tier().clear_gone(user.id)
+
+
+any_update_handler = TypeHandler(Update, on_any_update)
 my_chat_member_handler = ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER)
 
 

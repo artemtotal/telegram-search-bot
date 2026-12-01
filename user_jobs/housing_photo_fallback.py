@@ -227,10 +227,29 @@ def install() -> bool:
     orig_photo = telegram.Bot.send_photo
     orig_group = telegram.Bot.send_media_group
 
+    def _gone(args, kwargs, exc):
+        """01.12.2026: людина заблокувала бота - запам'ятати, щоб обходи їй більше не слали."""
+        try:
+            from user_jobs import housing_tier
+            if housing_tier.recipient_gone(exc):
+                housing_tier.note_gone(kwargs.get("chat_id", args[0] if args else None))
+        except Exception:  # noqa: BLE001
+            pass
+
+    orig_message = telegram.Bot.send_message
+
+    def send_message(self, *args, **kwargs):
+        try:
+            return orig_message(self, *args, **kwargs)
+        except Exception as exc:
+            _gone(args, kwargs, exc)
+            raise
+
     def send_photo(self, *args, **kwargs):
         try:
             result = orig_photo(self, *args, **kwargs)
         except Exception as exc:
+            _gone(args, kwargs, exc)
             if not retriable(exc):
                 _note("none", 0, True)       # вызывающий код пошлёт текст
                 raise
@@ -248,6 +267,7 @@ def install() -> bool:
         try:
             result = orig_group(self, *args, **kwargs)
         except Exception as exc:
+            _gone(args, kwargs, exc)
             if not retriable(exc):
                 _note("none", 0, True)
                 raise
@@ -262,10 +282,12 @@ def install() -> bool:
         _note("album", _media_count(args, kwargs), False)
         return result
 
-    for wrapper, original in ((send_photo, orig_photo), (send_media_group, orig_group)):
+    for wrapper, original in ((send_photo, orig_photo), (send_media_group, orig_group),
+                              (send_message, orig_message)):
         wrapper.__name__ = original.__name__
         wrapper.__doc__ = original.__doc__
         wrapper._housing_photo_fallback = True
+    telegram.Bot.send_message = send_message
     telegram.Bot.send_photo = send_photo
     telegram.Bot.send_media_group = send_media_group
     return True

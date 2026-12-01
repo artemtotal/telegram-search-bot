@@ -40,9 +40,9 @@ services:
       - BOT_MODE=polling
       - CACHE_TIME=300
       - OPENROUTER_API_KEY=
-      # OmniRoute proxy on the host: browser-managed opus-first combo.
+      # OmniRoute proxy on the host: codex/gpt-5.6-luna-low via ChatGPT; Claude not connected since 17.09.2026 (01.12.2026).
       - OPENROUTER_URL=http://host.docker.internal:20128/v1/chat/completions
-      - AI_MODEL=opus-first
+      - AI_MODEL=codex/gpt-5.6-luna-low
       - AI_TRIGGER_WORD=потсдамбот
       - LOCAL_EMBED_CACHE=/app/models
       - LOCAL_EMBED_THREADS=4
@@ -63,7 +63,7 @@ services:
       - KB_BUILDER_ENABLED=1
       - KB_WINDOW=0-4 09:00-17:00
       - KB_FAST_MODELS=codex/gpt-5.6-luna-low,gemini/gemini-3-flash-preview,cx/gpt-5.6-terra-low
-      - KB_ANSWER_MODELS=opus-first,gemini/gemini-3-flash-preview
+      - KB_ANSWER_MODELS=codex/gpt-5.6-luna-low,codex/gpt-5.6-sol-low,gemini/gemini-3-flash-preview
       - KB_EMBED_MODEL=gemini/gemini-embedding-001
       # auto = answer from the cards once the whole chat has been read.
       - KB_SEARCH=auto

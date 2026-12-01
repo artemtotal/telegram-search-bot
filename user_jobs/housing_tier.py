@@ -180,6 +180,36 @@ def recipient_gone(exc: BaseException) -> bool:
     return isinstance(exc, BadRequest) and any(marker in str(exc).lower() for marker in _GONE_MARKERS)
 
 
+# 01.12.2026: хто заблокував бота (чи видалив акаунт) - тому квартири не шлемо,
+# доки він сам не напише боту (або Telegram не пришле my_chat_member «member»).
+# Раніше кожен обхід знову пробував надіслати й сипав user_is_blocked (37 за 3 години).
+# Лише в пам'яті: після перезапуску людина "переучується" однією помилкою.
+_GONE_USERS: Set[int] = set()
+
+
+def note_gone(user_id) -> None:
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return
+    if user_id > 0:          # групи й канали не чіпаємо
+        _GONE_USERS.add(user_id)
+
+
+def clear_gone(user_id) -> None:
+    try:
+        _GONE_USERS.discard(int(user_id))
+    except (TypeError, ValueError):
+        pass
+
+
+def is_gone(user_id) -> bool:
+    try:
+        return int(user_id) in _GONE_USERS
+    except (TypeError, ValueError):
+        return False
+
+
 class DeliveryGate:
     """One per scan of a source: decides whether a match may go out now.
 
@@ -245,6 +275,8 @@ class DeliveryGate:
         """`remember=False` - for flats that don't really match the filter
         (Kleinanzeigen near-misses): no "it was taken down while you waited"
         notice for those."""
+        if is_gone(user_id):        # заблокував бота: не пробуємо, доки сам не напише
+            return False
         try:        # след фото прошлой квартиры не должен попасть в строку журнала следующей
             from user_jobs import housing_photo_fallback
             housing_photo_fallback.reset_trace()
