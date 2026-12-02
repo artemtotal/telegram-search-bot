@@ -1,6 +1,8 @@
 """Вечірня самоперевірка відправок (аудит 13.10.2026)."""
 
 import unittest
+
+import digest_capture
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
@@ -76,6 +78,7 @@ class AuditJobTests(unittest.TestCase):
             HousingSendLog(user_id=3, source='immowelt', listing_key='iw', delayed=False, sent_at=now - timedelta(days=2)),
         )
         bot = mock.Mock()
+        digest_capture.route(self, bot, kw=True)
         with mock.patch.object(housing_monitor, 'ADMIN_ID', 312029534), \
              mock.patch.object(housing_monitor, '_all_immowelt_filters', return_value=[]):
             housing_send_audit.daily_send_audit_job(SimpleNamespace(bot=bot))

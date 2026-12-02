@@ -1400,6 +1400,19 @@ def _normalize_source_line(answer: str, messages: List[Dict]) -> str:
 
 # ── OpenRouter / OmniRoute calls ──────────────────────────────────────────
 
+def _queue_ai_failure(reason: str) -> None:
+    """02.12.2026: отказ модели - строкой в дневную сводку админу (user_jobs/admin_digest), не сообщением."""
+    try:
+        from user_jobs import admin_digest
+
+        admin_digest.queue("ai:call", f"🟡 ИИ-модель не ответила (шлюз)\nПричина: {reason}", kind="warn")
+    except Exception:
+        logger.exception("Could not queue the AI failure")
+
+
+AI_BUSY_TEXT = "Зараз не можу відповісти, спробуйте за годину."
+
+
 def _call_ai(prompt: str, max_tokens: int = 8192, timeout: int = 90,
              model: Optional[str] = None) -> str:
     """Call the configured OpenAI-compatible endpoint."""
@@ -1421,16 +1434,19 @@ def _call_ai(prompt: str, max_tokens: int = 8192, timeout: int = 90,
         return resp.json()["choices"][0]["message"]["content"].strip()
     except requests.exceptions.Timeout:
         logger.error("OpenRouter API timeout")
+        _queue_ai_failure("timeout")
         return ""
     except requests.exceptions.HTTPError as e:
         status = e.response.status_code if e.response is not None else "?"
         body = e.response.text[:200] if e.response is not None else ""
         logger.error(f"OpenRouter HTTP error: {status} {body}")
+        _queue_ai_failure(f"HTTP {status}")
         if status == 429:
             return "RATE_LIMIT"
         return ""
     except Exception as e:
         logger.error(f"OpenRouter error: {e}")
+        _queue_ai_failure(type(e).__name__)
         return ""
 
 
@@ -2155,10 +2171,10 @@ def handle_ai_query(update: Update, context: CallbackContext) -> None:
         answer = _call_ai(prompt, max_tokens=8192, timeout=120)
 
         if answer == "RATE_LIMIT":
-            update.message.reply_text("Перевищено ліміт запитів до AI. Спробуйте через хвилину.")
+            update.message.reply_text(AI_BUSY_TEXT)
             return
         if not answer:
-            update.message.reply_text("AI не зміг сформувати відповідь. Спробуйте пізніше.")
+            update.message.reply_text(AI_BUSY_TEXT)
             return
         answer = _normalize_source_line(answer, top_msgs)
         _send_answer(update.message, answer)

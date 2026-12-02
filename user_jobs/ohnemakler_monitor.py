@@ -19,7 +19,7 @@ import requests
 import i18n
 from database import OhnemaklerListing
 from user_jobs import (
-    alert_cooldown, delivery_dedup, housing_tier, ohnemakler_matching, ohnemakler_parser, ohnemakler_store,
+    admin_digest, alert_cooldown, delivery_dedup, housing_tier, ohnemakler_matching, ohnemakler_parser, ohnemakler_store,
 )
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ def _notify_admin_fetch_failed(bot, error: Exception, previous_status: Dict) -> 
         return False
     text = f"⚠️ <b>ohne-makler.net: не вдалося перевірити оголошення</b>\n\nПричина: {html.escape(str(error))}"
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("ohnemakler:fetch", text)
         alert_cooldown.mark("ohnemakler:fetch")
         return True
     except Exception:

@@ -13,7 +13,7 @@ from telegram import InputMediaPhoto
 
 import i18n
 from database import ProPotsdamListing
-from user_jobs import delivery_dedup, housing_tier, propotsdam_matching, propotsdam_parser, propotsdam_store
+from user_jobs import admin_digest, delivery_dedup, housing_tier, propotsdam_matching, propotsdam_parser, propotsdam_store
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ def _notify_admin_error(bot, error: Exception, previous_status: Dict) -> bool:
         f"{html.escape(hint)}"
     )
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("propotsdam:fetch", text)
         propotsdam_store.record_error_alert()
         return True
     except Exception:
@@ -280,7 +280,7 @@ def _maybe_alert_prolonged_empty(bot) -> bool:
         "возвращает пустой список.\n\n%s" % (hours, html.escape(EMPTY_HINT))
     )
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("propotsdam:empty", text, kind="warn")
         propotsdam_store.record_empty_alert()
         return True
     except Exception:

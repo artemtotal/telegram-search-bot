@@ -42,7 +42,7 @@ from telegram import InputMediaPhoto
 import i18n
 from database import KleinanzeigenListing
 from user_jobs import (
-    alert_cooldown, delivery_dedup, housing_journey_store, housing_tier, kleinanzeigen_block, kleinanzeigen_matching,
+    admin_digest, alert_cooldown, delivery_dedup, housing_journey_store, housing_tier, kleinanzeigen_block, kleinanzeigen_matching,
     kleinanzeigen_parser, kleinanzeigen_store,
 )
 
@@ -330,7 +330,7 @@ def _notify_admin_parse_broke(bot, previous_status: Dict = None) -> bool:
         "змінилась розмітка сторінки пошуку, варто перевірити вручну."
     )
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("kleinanzeigen:parse", text)
         alert_cooldown.mark("kleinanzeigen:parse")
         return True
     except Exception:
@@ -364,7 +364,7 @@ def _notify_admin_fetch_failed(bot, error: Exception, previous_status: Dict) -> 
         )
     text = f"⚠️ <b>Kleinanzeigen: не вдалося перевірити оголошення</b>\n\nПричина: {html.escape(str(error))}{hint}"
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("kleinanzeigen:fetch", text)
         alert_cooldown.mark("kleinanzeigen:fetch")
         return True
     except Exception:

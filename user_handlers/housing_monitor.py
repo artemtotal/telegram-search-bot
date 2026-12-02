@@ -11,6 +11,7 @@ from typing import Dict, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 import pytz
+import re
 import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler, Filters
@@ -23,7 +24,7 @@ from user_handlers import housing_mappe
 from user_handlers import housing_payment
 from user_handlers import housing_leave
 from user_handlers import housing_found, housing_pay_report, housing_pay_survey, housing_referral, housing_winback
-from user_jobs import housing_packages, housing_pay_store
+from user_jobs import admin_digest, housing_packages, housing_pay_store
 from user_jobs import housing_resume_guard  # noqa: F401  (таблиця housing_filter_pause - при старті)
 from user_jobs import housing_free_hints  # noqa: F401  (таблиця housing_free_hint_state - при старті)
 from database import (
@@ -1297,13 +1298,32 @@ def daily_filter_summary_job(context: CallbackContext) -> None:
         shadow = ""
     if shadow:
         text = f"{text}\n\n{shadow}" if text else shadow
-    if not text:
+    # 02.12.2026: сюди же копятся ошибки и предупреждения служб за сутки (user_jobs/admin_digest).
+    errors, errors_upto = admin_digest.build()
+    parts = [text] if text else []
+    if errors:
+        if text and len(text) + len(errors) + 2 <= 4000:
+            parts = [text + "\n\n" + errors]
+        else:
+            parts.append(errors)
+    if not parts:
         # Тихий день - нема про що писати, окреме «нічого не сталося» теж спам.
         return
-    try:
-        context.bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
-    except Exception:
-        logger.exception("Could not send the daily filter summary")
+    errors_sent = not errors
+    for part in parts:
+        for plain in (False, True):
+            try:
+                context.bot.send_message(
+                    chat_id=ADMIN_ID, text=re.sub(r"<[^>]+>", "", part) if plain else part,
+                    parse_mode=None if plain else "HTML", disable_web_page_preview=True,
+                )
+                if errors and part.endswith(errors):
+                    errors_sent = True
+                break
+            except Exception:
+                logger.exception("Could not send the daily filter summary (plain=%s)", plain)
+    if errors_upto and errors_sent:
+        admin_digest.ack(errors_upto)
 
 
 def _clear_recent_offer_keyboard(query) -> None:

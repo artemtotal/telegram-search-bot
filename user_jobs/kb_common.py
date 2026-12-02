@@ -148,6 +148,12 @@ def chat(prompt: str, models: Sequence[str], timeout: float = 60, max_tokens: in
                 return text, model
         except Exception as exc:
             log.warning("LLM %s failed: %s", model, exc)
+    try:   # 02.12.2026: ни одна модель цепочки не ответила - строка в дневную сводку админу
+        from user_jobs import admin_digest
+
+        admin_digest.queue("ai:chain", "🟡 Ни одна модель цепочки не ответила (шлюз)\nПричина: " + ", ".join(models)[:150], kind="warn")
+    except Exception:
+        log.exception("Could not queue the AI chain failure")
     return "", ""
 
 

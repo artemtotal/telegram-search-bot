@@ -1,4 +1,6 @@
 import unittest
+
+import digest_capture
 from datetime import timedelta
 from unittest import mock
 
@@ -49,6 +51,7 @@ class ProPotsdamMonitorTests(unittest.TestCase):
 
     def test_failed_scan_notifies_admin_with_relogin_hint(self):
         context = FakeContext()
+        digest_capture.route(self, context.bot, kw=True)
         with mock.patch.object(propotsdam_monitor, 'PROPOTSDAM_CHECK_ENABLED', True), \
              mock.patch.object(propotsdam_monitor, 'ADMIN_ID', 312029534), \
              mock.patch.object(propotsdam_monitor, '_request_scan', side_effect=RuntimeError('login required')), \
@@ -104,6 +107,7 @@ class ProPotsdamMonitorTests(unittest.TestCase):
 
     def test_unreachable_collector_says_so_instead_of_asking_to_relogin(self):
         context = FakeContext()
+        digest_capture.route(self, context.bot, kw=True)
         with mock.patch.object(propotsdam_monitor, 'PROPOTSDAM_CHECK_ENABLED', True), \
              mock.patch.object(propotsdam_monitor, 'ADMIN_ID', 312029534), \
              mock.patch.object(propotsdam_monitor, '_request_scan',
@@ -122,6 +126,7 @@ class ProPotsdamMonitorTests(unittest.TestCase):
         """Регрессия 26.09.2026: сборщик отвечал 202, но результата не было,
         и бот сутками считал это «обход ещё идёт»."""
         context = FakeContext()
+        digest_capture.route(self, context.bot, kw=True)
         with mock.patch.object(propotsdam_monitor, 'PROPOTSDAM_CHECK_ENABLED', True), \
              mock.patch.object(propotsdam_monitor, 'ADMIN_ID', 312029534), \
              mock.patch.object(propotsdam_monitor, '_pending_since', None), \
@@ -220,6 +225,7 @@ class ProPotsdamMonitorTests(unittest.TestCase):
 
     def test_prolonged_emptiness_alerts_admin(self):
         context = FakeContext()
+        digest_capture.route(self, context.bot, kw=True)
         stale = propotsdam_store.utc_now() - timedelta(hours=30)
         result, record_empty_alert = self._run_empty_scan(context, stale)
 

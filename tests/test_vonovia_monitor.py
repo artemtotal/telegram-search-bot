@@ -1,4 +1,6 @@
 import unittest
+
+import digest_capture
 from types import SimpleNamespace
 from unittest import mock
 
@@ -155,6 +157,7 @@ class VonoviaCheckJobTests(unittest.TestCase):
 
     def test_fetch_failure_records_an_error_and_alerts_the_admin(self):
         context = SimpleNamespace(bot=FakeBot())
+        digest_capture.route(self, context.bot)
         with mock.patch.object(vonovia_monitor, 'CHECK_ENABLED', True), \
              mock.patch.object(vonovia_monitor, 'ADMIN_ID', 312029534), \
              mock.patch('requests.Session', side_effect=RuntimeError('connection refused')), \

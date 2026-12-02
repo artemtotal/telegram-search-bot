@@ -25,7 +25,7 @@ from telegram.ext import CallbackContext
 
 from database import DBSession, HousingFilterEvent, HousingSendLog, ImmoweltListing
 from user_handlers import housing_monitor as hm
-from user_jobs import rent_bounds
+from user_jobs import admin_digest, rent_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +255,7 @@ def daily_send_audit_job(context: CallbackContext) -> None:
     if not text:
         return
     try:
-        context.bot.send_message(chat_id=hm.ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        # 02.12.2026: самопроверка уходит в дневную сводку 21:00 (user_jobs/admin_digest), а не отдельным сообщением.
+        admin_digest.queue("send_audit", text, kind="warn", keep_body=True)
     except Exception:
         logger.exception("Could not send the housing send audit")

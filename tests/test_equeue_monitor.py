@@ -1,5 +1,7 @@
 import os
 import unittest
+
+import digest_capture
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -161,6 +163,7 @@ class EqueueAdminAlertCooldownTests(unittest.TestCase):
     def test_blocked_status_alerts_immediately_the_first_time(self):
         self._set_last_alert_at(None)
         bot = mock.Mock()
+        digest_capture.route(self, bot)
 
         self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "сторінка показала Cloudflare"})
 
@@ -184,6 +187,7 @@ class EqueueAdminAlertCooldownTests(unittest.TestCase):
     def test_admin_gets_reminded_again_once_the_cooldown_passes(self):
         self._set_last_alert_at(self.monitor.utc_now() - self.monitor.ADMIN_ERROR_COOLDOWN - timedelta(minutes=1))
         bot = mock.Mock()
+        digest_capture.route(self, bot)
 
         self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "still blocked"})
 
@@ -192,6 +196,7 @@ class EqueueAdminAlertCooldownTests(unittest.TestCase):
     def test_non_blocked_errors_get_a_generic_message_not_the_captcha_hint(self):
         self._set_last_alert_at(None)
         bot = mock.Mock()
+        digest_capture.route(self, bot)
 
         self.monitor._notify_admin_error(bot, {"status": "error", "reason": "timeout"})
 
@@ -292,6 +297,7 @@ class EqueueSightingsTests(unittest.TestCase):
     def test_a_long_quiet_stretch_alerts_the_admin(self):
         self._add_sighting(self.monitor.utc_now() - timedelta(hours=30))
         bot = mock.Mock()
+        digest_capture.route(self, bot)
 
         with mock.patch.object(self.monitor, "ADMIN_ID", 312029534), \
              mock.patch.object(self.monitor, "_stale_alert_quiet_day", return_value=False):
@@ -312,6 +318,7 @@ class EqueueSightingsTests(unittest.TestCase):
     def test_the_stale_alert_does_not_repeat_on_every_check(self):
         self._add_sighting(self.monitor.utc_now() - timedelta(hours=30))
         bot = mock.Mock()
+        digest_capture.route(self, bot)
 
         # Проверки идут каждые 15 минут - без кулдауна это был бы поток
         # одинаковых сообщений весь день.

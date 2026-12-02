@@ -15,7 +15,7 @@ from telegram import InputMediaPhoto
 
 import i18n
 from database import SemmelhaackListing
-from user_jobs import alert_cooldown, delivery_dedup, housing_tier, semmelhaack_matching, semmelhaack_parser, semmelhaack_store
+from user_jobs import admin_digest, alert_cooldown, delivery_dedup, housing_tier, semmelhaack_matching, semmelhaack_parser, semmelhaack_store
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ def _notify_admin_parse_broke(bot, total_parsed: int) -> None:
         "більше не розпізнає картки оголошень — варто перевірити вручну."
     )
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("semmelhaack:parse", text)
     except Exception:
         logger.exception("Could not notify admin about a broken SEMMELHAACK parse")
 
@@ -136,7 +136,7 @@ def _notify_admin_fetch_failed(bot, error: Exception, previous_status: Dict) -> 
         return False
     text = f"⚠️ <b>SEMMELHAACK: не вдалося перевірити оголошення</b>\n\nПричина: {html.escape(str(error))}"
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("semmelhaack:fetch", text)
         alert_cooldown.mark("semmelhaack:fetch")
         return True
     except Exception:

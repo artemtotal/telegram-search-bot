@@ -24,7 +24,7 @@ import requests
 import i18n
 from database import InberlinListing
 from user_jobs import (
-    alert_cooldown, delivery_dedup, housing_tier, inberlin_matching, inberlin_parser, inberlin_store,
+    admin_digest, alert_cooldown, delivery_dedup, housing_tier, inberlin_matching, inberlin_parser, inberlin_store,
 )
 
 logger = logging.getLogger(__name__)
@@ -112,7 +112,7 @@ def _notify_admin_fetch_failed(bot, error: Exception, previous_status: Dict) -> 
         return False
     text = f"⚠️ <b>inberlinwohnen: не вдалося перевірити оголошення</b>\n\nПричина: {html.escape(str(error))}"
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("inberlin:fetch", text)
         alert_cooldown.mark("inberlin:fetch")
         return True
     except Exception:

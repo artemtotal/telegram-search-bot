@@ -19,6 +19,7 @@ from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler, 
 
 import i18n
 from user_handlers import support
+from user_jobs import admin_digest
 from database import DBSession, EqueueAvailableSighting, EqueueCheckLog, EqueueStatus, EqueueSubscription
 
 
@@ -467,10 +468,8 @@ def _notify_admin_error(bot, result: Dict[str, object]) -> None:
                 f"Причина: {reason}\n"
                 f"Сайт: {SERVICE_URL}"
             )
-        try:
-            bot.send_message(ADMIN_ID, text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup)
-        except Exception:
-            logger.exception("Could not notify admin about e-queue checker error")
+        # 02.12.2026: сбои не мгновенно, а в дневную сводку (user_jobs/admin_digest); кнопка Cloudflare остаётся в боте.
+        if not admin_digest.queue("equeue:error", text):
             return
         row.last_admin_alert_at = now
         session.commit()
@@ -504,7 +503,7 @@ def _notify_admin_autoclick_passed(bot, info) -> None:
         return
     lang = i18n.get_lang(ADMIN_ID)
     try:
-        bot.send_message(ADMIN_ID, _autoclick_line(info, lang), parse_mode="HTML")
+        admin_digest.queue("equeue:autoclick", _autoclick_line(info, lang), kind="warn")
     except Exception:
         logger.exception("Could not notify admin about the Cloudflare auto-click")
         return
@@ -625,16 +624,15 @@ def _notify_admin_stale(bot) -> None:
             hours = int((now - quiet_since).total_seconds() // 3600)
             since = f"востаннє {_format_berlin_time(quiet_since)} ({hours} год тому)"
         try:
-            bot.send_message(
-                ADMIN_ID,
+            admin_digest.queue(
+                "equeue:stale",
                 "🟡 <b>ДП Документ: давно не було вільних термінів</b>\n\n"
                 f"Перевірка проходить успішно, але вільних місць не бачили {html.escape(since)}.\n\n"
                 "Можливо, місць справді немає — але так само виглядає й перевірка, "
                 "що мовчки почала читати не ту сторінку. Варто відкрити сайт руками "
                 "й звірити з тим, що показує бот.\n\n"
                 f"Сайт: {SERVICE_URL}",
-                parse_mode="HTML",
-                disable_web_page_preview=True,
+                kind="warn",
             )
         except Exception:
             logger.exception("Could not notify admin about a stale e-queue")

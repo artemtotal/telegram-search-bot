@@ -1,4 +1,6 @@
 import unittest
+
+import digest_capture
 from types import SimpleNamespace
 from unittest import mock
 
@@ -88,6 +90,7 @@ class KleinanzeigenMonitorCheckJobTests(unittest.TestCase):
     def test_first_fetch_failure_alerts_the_admin(self):
         """The one thing to actually watch during the 20-minute experiment."""
         context = SimpleNamespace(bot=FakeBot())
+        digest_capture.route(self, context.bot)
         with mock.patch.object(kleinanzeigen_monitor, 'CHECK_ENABLED', True), \
              mock.patch.object(kleinanzeigen_monitor, 'ADMIN_ID', 312029534), \
              mock.patch('requests.get', side_effect=RuntimeError('connection refused')), \
@@ -121,6 +124,7 @@ class KleinanzeigenMonitorCheckJobTests(unittest.TestCase):
         self.addCleanup(kleinanzeigen_block.reset)
         self.addCleanup(alert_cooldown.reset)
         context = SimpleNamespace(bot=FakeBot())
+        digest_capture.route(self, context.bot)
         error = requests.HTTPError('403 Client Error')
         error.response = SimpleNamespace(status_code=403)
         with mock.patch.object(kleinanzeigen_monitor, 'CHECK_ENABLED', True), \
@@ -344,6 +348,7 @@ class KleinanzeigenParseAlertCooldownTests(unittest.TestCase):
 
     def test_the_first_empty_parse_alerts_immediately(self):
         bot = FakeBot()
+        digest_capture.route(self, bot)
 
         with mock.patch.object(kleinanzeigen_monitor, 'ADMIN_ID', 312029534):
             alerted = kleinanzeigen_monitor._notify_admin_parse_broke(bot, {})

@@ -24,6 +24,7 @@ from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler, 
 
 import i18n
 from user_handlers import support
+from user_jobs import admin_digest
 from database import (
     DBSession,
     EconsulDay,
@@ -400,13 +401,11 @@ def _notify_subscribers(bot, fresh: Dict[str, List[dict]], names: Dict[str, str]
 def _send_admin(bot, key: str, **kwargs) -> bool:
     if not ADMIN_ID:
         return False
+    if key == "econsul.admin.recovered":
+        return True   # 02.12.2026: «снова работает» - не повод для сообщения; сводка сама покажет «уже прошло»
     try:
-        bot.send_message(
-            ADMIN_ID,
-            i18n.t(key, i18n.get_lang(ADMIN_ID), **kwargs),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
+        # 02.12.2026: сбои e-Consul не мгновенно, а в дневную сводку (user_jobs/admin_digest).
+        admin_digest.queue("econsul:" + key.rsplit(".", 1)[-1], i18n.t(key, i18n.get_lang(ADMIN_ID), **kwargs))
         return True
     except Exception:
         logger.exception("Could not send e-Consul admin alert %s", key)

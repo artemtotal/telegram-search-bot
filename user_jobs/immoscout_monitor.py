@@ -31,7 +31,7 @@ from telegram import InputMediaPhoto
 import i18n
 from database import ImmoscoutListing
 from user_jobs import (
-    alert_cooldown, delivery_dedup, housing_area, housing_search_store, housing_tier,
+    admin_digest, alert_cooldown, delivery_dedup, housing_area, housing_search_store, housing_tier,
     immoscout_matching, immoscout_parser, immoscout_store,
 )
 
@@ -347,7 +347,7 @@ def _notify_admin_fetch_failed(bot, error: Exception, previous_status: Dict) -> 
         )
     text = f"⚠️ <b>ImmoScout24: не вдалося перевірити оголошення</b>\n\nПричина: {html.escape(str(error))}{hint}"
     try:
-        bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        admin_digest.queue("immoscout:fetch", text)
         alert_cooldown.mark("immoscout:fetch")
         return True
     except Exception:

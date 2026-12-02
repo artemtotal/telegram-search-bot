@@ -1,6 +1,8 @@
 import json
 import os
 import unittest
+
+import digest_capture
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
@@ -43,6 +45,7 @@ class EconsulMonitorTest(unittest.TestCase):
     def setUp(self):
         self._clean()
         self.bot = mock.Mock()
+        digest_capture.route(self, self.bot, admin=ADMIN)
         patcher = mock.patch.object(monitor, "ADMIN_ID", ADMIN)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -144,8 +147,8 @@ class EconsulMonitorTest(unittest.TestCase):
         self.assertIn("потрібен вхід", self.bot.send_message.call_args.args[1])
 
         monitor.handle_browser_result(self.bot, _payload({"7": ("Паспорт", [])}))
-        self.assertEqual(self._sent_to(), [ADMIN, ADMIN])
-        self.assertIn("знову працює", self.bot.send_message.call_args.args[1])
+        self.assertEqual(self._sent_to(), [ADMIN])   # «знову працює» админу больше не шлём
+
 
     def test_a_new_breakage_is_reported_even_within_the_cooldown(self):
         ok = _payload({"7": ("Паспорт", [])})
@@ -155,8 +158,8 @@ class EconsulMonitorTest(unittest.TestCase):
         monitor.handle_browser_result(self.bot, ok)
         monitor.handle_browser_result(self.bot, broken)
 
-        # тривога, «знову працює», і знову тривога - без мовчання через кулдаун
-        self.assertEqual(self._sent_to(), [ADMIN, ADMIN, ADMIN])
+        # тревога, а «снова работает» в сводку не пишем (02.12.2026), и снова тревога - без молчания из-за кулдауна
+        self.assertEqual(self._sent_to(), [ADMIN, ADMIN])
         self.assertIn("потрібен вхід", self.bot.send_message.call_args.args[1])
 
     def test_unsubscribing_one_service_keeps_the_rest(self):

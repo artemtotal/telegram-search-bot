@@ -7,6 +7,8 @@
 """
 
 import unittest
+
+import digest_capture
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -103,6 +105,7 @@ class EqueueStatusFreezeTests(unittest.TestCase):
         an operational problem (Cloudflare blocking the checker) has nothing
         to do with subscriber count and must always reach the admin."""
         bot = mock.Mock()
+        digest_capture.route(self, bot)
         with mock.patch.object(self.monitor, 'ADMIN_ID', 312029534):
             self.monitor.handle_browser_result(
                 bot,

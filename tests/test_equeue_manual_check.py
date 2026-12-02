@@ -6,6 +6,8 @@
 """
 
 import unittest
+
+import digest_capture
 from unittest import mock
 
 from sqlalchemy import create_engine
@@ -36,6 +38,7 @@ class EqueueManualCheckTests(unittest.TestCase):
         for patch in self.patches:
             patch.start()
         self.bot = mock.Mock()
+        digest_capture.route(self, self.bot)
 
     def tearDown(self):
         for patch in self.patches:
@@ -52,11 +55,11 @@ class EqueueManualCheckTests(unittest.TestCase):
         payload.update(extra)
         return payload
 
-    def test_blocked_alert_has_done_button(self):
+    def test_blocked_alert_goes_to_the_digest_without_a_button(self):
+        # 02.12.2026: сбой не мгновенно, а в дневную сводку - кнопки под ним больше нет
         self.monitor.handle_browser_result(self.bot, self._payload('blocked'))
         _args, kwargs = self.bot.send_message.call_args
-        button = kwargs['reply_markup'].inline_keyboard[0][0]
-        self.assertEqual(button.callback_data, 'equeue:cf_done')
+        self.assertNotIn('reply_markup', kwargs)
 
     def test_button_sends_request_to_receiver(self):
         query = mock.Mock()

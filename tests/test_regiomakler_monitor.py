@@ -1,4 +1,6 @@
 import unittest
+
+import digest_capture
 from types import SimpleNamespace
 from unittest import mock
 
@@ -68,6 +70,7 @@ class RegiomaklerMonitorCheckJobTests(unittest.TestCase):
 
     def test_first_fetch_failure_alerts_the_admin(self):
         context = SimpleNamespace(bot=FakeBot())
+        digest_capture.route(self, context.bot)
         with mock.patch.object(regiomakler_monitor, 'CHECK_ENABLED', True), \
              mock.patch.object(regiomakler_monitor, 'ADMIN_ID', 312029534), \
              mock.patch('requests.get', side_effect=RuntimeError('connection refused')), \
