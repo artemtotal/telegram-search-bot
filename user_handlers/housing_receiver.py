@@ -224,6 +224,30 @@ def _tell_taken_down(bot, user_id, raw):
     housing_pay_store.log_missed(user_id, "immowelt", listing_id)
 
 
+def _drop_gone_user(user_id: int) -> int:
+    """02.12.2026: человек заблокировал бота (403) - отложенные Immowelt-квартиры ему снимаем и не повторяем.
+
+    Пометка та же, что у остальных источников (housing_tier.note_gone), плюс событие "blocked" в
+    housing_leave - оно попадает в вечернюю сводку строкой «Заблокували бота: N».
+    """
+    from user_handlers import housing_leave
+
+    if not housing_tier.is_gone(user_id):
+        housing_leave.record(user_id, "blocked")
+    housing_tier.note_gone(user_id)
+    session = DBSession()
+    try:
+        removed = session.query(HousingPendingDelivery).filter(HousingPendingDelivery.user_id == user_id).delete()
+        session.commit()
+        return int(removed or 0)
+    except Exception:
+        session.rollback()
+        logger.exception("Could not drop pending Immowelt flats of %s", user_id)
+        return 0
+    finally:
+        session.close()
+
+
 def send_due_immowelt(context):
     """Job: sends the free tier's Immowelt flats whose delay has run out.
 
@@ -251,6 +275,9 @@ def send_due_immowelt(context):
     sent = 0
     for row_id, user_id, raw, attempts in pending:
         done = True
+        if housing_tier.is_gone(user_id):
+            _drop_gone_user(user_id)
+            continue
         try:
             listing_id = str((json.loads(raw).get("listing") or {}).get("listing_id") or "")
             alive = immowelt_alive(listing_id) if listing_id else None
@@ -265,7 +292,11 @@ def send_due_immowelt(context):
             else:
                 result = handle_immowelt_result(bot, json.loads(raw), release=True)
             sent += int(bool(result.get("ok")) and not result.get("duplicate") and not result.get("skipped"))
-        except Exception:
+        except Exception as exc:
+            if housing_tier.recipient_gone(exc) or housing_tier.is_gone(user_id):
+                logger.info("Immowelt: %s blocked the bot, delayed flats dropped (%s)", user_id, exc)
+                _drop_gone_user(user_id)
+                continue
             logger.exception("Could not send a delayed Immowelt flat to %s", user_id)
             done = attempts + 1 >= PENDING_MAX_ATTEMPTS
         session = DBSession()
@@ -503,6 +534,7 @@ def _handler_factory(bot):
             else:
                 self._json_response(404, {"ok": False, "error": "not found"})
                 return
+            payload = None
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(min(length, 1024 * 1024))
@@ -513,6 +545,16 @@ def _handler_factory(bot):
                 self._json_response(400, {"ok": False, "error": str(exc)})
                 return
             except Exception as exc:
+                if housing_tier.recipient_gone(exc) and isinstance(payload, dict):
+                    try:
+                        uid = int(payload.get("user_id") or 0)
+                    except (TypeError, ValueError):
+                        uid = 0
+                    if uid > 0:
+                        logger.info("Immowelt: %s blocked the bot, notification dropped (%s)", uid, exc)
+                        _drop_gone_user(uid)
+                        self._json_response(200, {"ok": True, "skipped": True, "reason": "recipient_gone"})
+                        return
                 logger.exception("Could not process %s", label)
                 self._json_response(500, {"ok": False, "error": "internal error"})
                 return

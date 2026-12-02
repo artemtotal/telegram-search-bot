@@ -31,6 +31,10 @@ class EqueueStatusFreezeTests(unittest.TestCase):
 
         self.monitor = monitor
         self.patches.append(mock.patch.object(monitor, 'DBSession', self.Session))
+        import os, tempfile
+        self._cf_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._cf_dir.cleanup)
+        self.patches.append(mock.patch.dict(os.environ, {'EQUEUE_CF_ALERT_PATH': os.path.join(self._cf_dir.name, 'cf.json')}))
         for patch in self.patches:
             patch.start()
 
@@ -105,7 +109,6 @@ class EqueueStatusFreezeTests(unittest.TestCase):
         an operational problem (Cloudflare blocking the checker) has nothing
         to do with subscriber count and must always reach the admin."""
         bot = mock.Mock()
-        digest_capture.route(self, bot)
         with mock.patch.object(self.monitor, 'ADMIN_ID', 312029534):
             self.monitor.handle_browser_result(
                 bot,

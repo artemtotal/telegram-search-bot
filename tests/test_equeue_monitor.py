@@ -130,6 +130,12 @@ class EqueueAdminAlertCooldownTests(unittest.TestCase):
         self.monitor = monitor
         self.admin_id_patch = mock.patch.object(monitor, "ADMIN_ID", 312029534)
         self.admin_id_patch.start()
+        import os, tempfile
+        self._cf_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._cf_dir.cleanup)
+        env = mock.patch.dict(os.environ, {'EQUEUE_CF_ALERT_PATH': os.path.join(self._cf_dir.name, 'cf.json')})
+        env.start()
+        self.addCleanup(env.stop)
         session = monitor.DBSession()
         self.row = session.query(monitor.EqueueStatus).filter(
             monitor.EqueueStatus.service == monitor.SERVICE_KEY
@@ -163,7 +169,6 @@ class EqueueAdminAlertCooldownTests(unittest.TestCase):
     def test_blocked_status_alerts_immediately_the_first_time(self):
         self._set_last_alert_at(None)
         bot = mock.Mock()
-        digest_capture.route(self, bot)
 
         self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "сторінка показала Cloudflare"})
 
@@ -184,10 +189,32 @@ class EqueueAdminAlertCooldownTests(unittest.TestCase):
 
         bot.send_message.assert_not_called()
 
+    def test_second_cloudflare_alert_within_12_hours_goes_to_the_digest(self):
+        self._set_last_alert_at(None)
+        bot = mock.Mock()
+        digest_capture.route(self, bot)
+        self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "a"})
+        self.assertIn('reply_markup', bot.send_message.call_args.kwargs)
+        self.assertEqual(bot.send_message.call_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data, 'equeue:cf_done')
+        self._set_last_alert_at(None)
+        bot.reset_mock()
+        self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "b"})
+        bot.send_message.assert_called_once()
+        self.assertNotIn('reply_markup', bot.send_message.call_args.kwargs)   # ушло в копилку (route), не с кнопкой
+
+    def test_cloudflare_alert_is_instant_again_after_12_hours(self):
+        import json, os
+        from datetime import datetime
+        self._set_last_alert_at(None)
+        with open(os.environ['EQUEUE_CF_ALERT_PATH'], 'w') as fh:
+            json.dump({'sent_at': (self.monitor.utc_now() - timedelta(hours=12, minutes=1)).isoformat()}, fh)
+        bot = mock.Mock()
+        self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "c"})
+        self.assertIn('reply_markup', bot.send_message.call_args.kwargs)
+
     def test_admin_gets_reminded_again_once_the_cooldown_passes(self):
         self._set_last_alert_at(self.monitor.utc_now() - self.monitor.ADMIN_ERROR_COOLDOWN - timedelta(minutes=1))
         bot = mock.Mock()
-        digest_capture.route(self, bot)
 
         self.monitor._notify_admin_error(bot, {"status": "blocked", "reason": "still blocked"})
 

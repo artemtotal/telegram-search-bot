@@ -1,6 +1,7 @@
 """Private subscriptions for Berlin DP Document e-queue availability."""
 
 import hashlib
+import json
 import html
 import logging
 import os
@@ -429,6 +430,33 @@ def _update_status_for_active(status: str, notified: bool = False) -> None:
         session.close()
 
 
+CF_ALERT_EVERY = timedelta(hours=12)
+
+
+def _cf_alert_path() -> str:
+    return os.getenv("EQUEUE_CF_ALERT_PATH") or os.path.join("config", "equeue_cf_alert.json")
+
+
+def _cf_alert_due(now) -> bool:
+    """02.12.2026: мгновенное сообщение про Cloudflare с кнопкой - не чаще раза в 12 часов (метка в файле, переживает перезапуск)."""
+    try:
+        with open(_cf_alert_path(), encoding="utf-8") as fh:
+            last = datetime.fromisoformat(json.load(fh)["sent_at"])
+    except Exception:
+        return True
+    return now - last >= CF_ALERT_EVERY
+
+
+def _cf_alert_mark(now) -> None:
+    try:
+        path = _cf_alert_path()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"sent_at": now.isoformat()}, fh)
+    except Exception:
+        logger.exception("Could not store the Cloudflare alert time")
+
+
 def _notify_admin_error(bot, result: Dict[str, object]) -> None:
     """Попереджає адміна, коли браузерна перевірка не змогла визначити статус.
 
@@ -468,8 +496,16 @@ def _notify_admin_error(bot, result: Dict[str, object]) -> None:
                 f"Причина: {reason}\n"
                 f"Сайт: {SERVICE_URL}"
             )
-        # 02.12.2026: сбои не мгновенно, а в дневную сводку (user_jobs/admin_digest); кнопка Cloudflare остаётся в боте.
-        if not admin_digest.queue("equeue:error", text):
+        # 02.12.2026: сбои ДП Документ - в дневную сводку (user_jobs/admin_digest). Исключение: Cloudflare с кнопкой
+        # «Я пройшов перевірку» нужен Артёму сразу (без него проверка стоит весь день) - но не чаще раза в 12 часов.
+        if status == "blocked" and _cf_alert_due(now):
+            try:
+                bot.send_message(ADMIN_ID, text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=markup)
+            except Exception:
+                logger.exception("Could not notify admin about e-queue checker error")
+                return
+            _cf_alert_mark(now)
+        elif not admin_digest.queue("equeue:error", text):
             return
         row.last_admin_alert_at = now
         session.commit()

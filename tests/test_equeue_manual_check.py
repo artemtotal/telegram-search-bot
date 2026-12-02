@@ -39,6 +39,12 @@ class EqueueManualCheckTests(unittest.TestCase):
             patch.start()
         self.bot = mock.Mock()
         digest_capture.route(self, self.bot)
+        import os, tempfile
+        self._cf_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._cf_dir.cleanup)
+        env = mock.patch.dict(os.environ, {'EQUEUE_CF_ALERT_PATH': os.path.join(self._cf_dir.name, 'cf.json')})
+        env.start()
+        self.addCleanup(env.stop)
 
     def tearDown(self):
         for patch in self.patches:
@@ -55,11 +61,11 @@ class EqueueManualCheckTests(unittest.TestCase):
         payload.update(extra)
         return payload
 
-    def test_blocked_alert_goes_to_the_digest_without_a_button(self):
-        # 02.12.2026: сбой не мгновенно, а в дневную сводку - кнопки под ним больше нет
+    def test_blocked_alert_has_done_button(self):
         self.monitor.handle_browser_result(self.bot, self._payload('blocked'))
         _args, kwargs = self.bot.send_message.call_args
-        self.assertNotIn('reply_markup', kwargs)
+        button = kwargs['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(button.callback_data, 'equeue:cf_done')
 
     def test_button_sends_request_to_receiver(self):
         query = mock.Mock()

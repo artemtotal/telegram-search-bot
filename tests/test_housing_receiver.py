@@ -557,6 +557,42 @@ class ImmoweltFreeTierTests(unittest.TestCase):
         self.assertEqual(len(bot.messages), 1)
         self.assertEqual(self._pending(), [])
 
+    def test_a_user_who_blocked_the_bot_gets_no_retries_and_is_marked(self):
+        from telegram.error import Unauthorized
+
+        self.addCleanup(housing_tier.clear_gone, 777)
+        housing_receiver.handle_immowelt_result(FakeBot(), dict(self.PAYLOAD))
+        session = housing_receiver.DBSession()
+        session.query(HousingPendingDelivery).update({"due_at": datetime.utcnow() - timedelta(minutes=1)})
+        session.commit()
+        session.close()
+        bot = FakeBot()
+        bot.send_message = mock.Mock(side_effect=Unauthorized("Forbidden: bot was blocked by the user"))
+
+        with mock.patch('user_handlers.housing_leave.record') as record:
+            housing_receiver.send_due_immowelt(SimpleNamespace(bot=bot))
+            first_calls = bot.send_message.call_count
+            housing_receiver.send_due_immowelt(SimpleNamespace(bot=bot))
+
+        self.assertEqual(self._pending(), [])
+        self.assertTrue(housing_tier.is_gone(777))
+        record.assert_called_once_with(777, "blocked")
+        self.assertEqual(bot.send_message.call_count, first_calls)   # второго захода к тому же человеку нет
+
+    def test_a_gone_user_does_not_get_new_delayed_flats_tried(self):
+        self.addCleanup(housing_tier.clear_gone, 777)
+        housing_receiver.handle_immowelt_result(FakeBot(), dict(self.PAYLOAD))
+        housing_tier.note_gone(777)
+        session = housing_receiver.DBSession()
+        session.query(HousingPendingDelivery).update({"due_at": datetime.utcnow() - timedelta(minutes=1)})
+        session.commit()
+        session.close()
+        bot = FakeBot()
+        with mock.patch('user_handlers.housing_leave.record'):
+            housing_receiver.send_due_immowelt(SimpleNamespace(bot=bot))
+        self.assertEqual(bot.messages, [])
+        self.assertEqual(self._pending(), [])
+
     def test_a_flat_taken_down_meanwhile_brings_a_note_instead_of_a_dead_link(self):
         housing_receiver.handle_immowelt_result(FakeBot(), dict(self.PAYLOAD))
         session = housing_receiver.DBSession()
