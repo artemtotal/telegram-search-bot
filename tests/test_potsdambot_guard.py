@@ -37,6 +37,7 @@ class Sim:
         self.ai = {}
         self.poll_age = 5
         self.beat_missing = False
+        self.extra = {}
 
     def beat(self):
         if self.beat_missing:
@@ -44,6 +45,7 @@ class Sim:
         b = {"started": self.container.get("started_at", STARTED), "now": self.now - 5, "last_poll_ok": self.now - self.poll_age,
              "last_in": 0, "last_out": self.now - 60, "pending": self.pending,
              "ai": {"busy_since": 0, "busy_last": 0, "busy_n": 0, "last_ok": 0, **self.ai}}
+        b.update(self.extra)
         b.update(self.beat_over)
         return b
 
@@ -144,10 +146,10 @@ class GuardTests(unittest.TestCase):
     def test_c_two_users_waiting(self):
         s = Sim()
         s.run(steps=1)
-        s.pending = {"1": s.now - 400, "2": s.now - 360}
+        s.pending = {"1:10": s.now - 700, "2:11": s.now - 650}
         s.run(steps=1)
         self.assertEqual(len(s.sent), 1)
-        self.assertIn("людям не отвечает", s.sent[0][2])
+        self.assertIn("зависли", s.sent[0][2])
 
     def test_c_one_user_five_minutes_is_not_alarm_but_thirty_is(self):
         s = Sim()
@@ -267,6 +269,60 @@ class GuardTests(unittest.TestCase):
         s.run(steps=1)
         self.assertEqual(s.sent, [])
 
+    def test_service_message_without_obligation_is_not_alarm(self):
+        """Регрессия 02.12: Mini App write_access_allowed не ставит отметку, ждать нечего."""
+        s = Sim()
+        s.extra = {"last_in": T0, "last_answer": 0}
+        s.run(steps=60)
+        self.assertEqual(s.sent, [])
+
+    def test_single_hung_but_bot_answered_others_is_not_alarm(self):
+        s = Sim()
+        s.pending = {"1:5": T0 - 2000}
+        s.extra = {"last_answer": T0 - 100}
+        s.run(steps=3)
+        self.assertEqual(s.sent, [])
+
+    def test_single_hung_and_nothing_answered_is_alarm(self):
+        s = Sim()
+        s.pending = {"1:5": T0 - 2000}
+        s.extra = {"last_answer": T0 - 5000}
+        s.run(steps=1)
+        self.assertEqual(len(s.sent), 1)
+        self.assertIn("вопрос завис", s.sent[0][2])
+
+    def test_two_waiting_under_ten_minutes_is_not_alarm(self):
+        s = Sim()
+        s.pending = {"1:1": T0 + 100, "2:2": T0 + 120}
+        s.run(steps=1)       # возраст около 3 минут
+        self.assertEqual(s.sent, [])
+
+    def test_two_messages_of_one_person_count_once(self):
+        s = Sim()
+        s.run(steps=1)
+        s.pending = {"1:1": s.now - 700, "1:2": s.now - 650}
+        s.extra = {"last_answer": s.now - 60}
+        s.run(steps=1)
+        self.assertEqual(s.sent, [])
+
+    def test_handler_errors_three_in_a_row(self):
+        s = Sim()
+        s.run(steps=1)
+        s.extra = {"err_n": 2, "err_last": s.now}
+        s.run(steps=1)
+        self.assertEqual(s.sent, [])
+        s.extra = {"err_n": 3, "err_last": s.now}
+        s.run(steps=1)
+        self.assertEqual(len(s.sent), 1)
+        self.assertIn("упал 3 раз подряд", s.sent[0][2])
+
+    def test_false_cause_never_repeats(self):
+        s = Sim()
+        s.extra = {"last_in": T0}
+        s.run(steps=12 * 6)   # шесть часов
+        self.assertEqual(s.sent, [])
+        self.assertEqual(s.digest, [])
+
 
 class HealthBeatTests(unittest.TestCase):
     def setUp(self):
@@ -275,22 +331,28 @@ class HealthBeatTests(unittest.TestCase):
         os.environ["HEALTH_BEAT_PATH"] = os.path.join(self.dir.name, "hb.json")
         self.addCleanup(os.environ.pop, "HEALTH_BEAT_PATH", None)
         health_beat._state["pending"] = {}
+        health_beat._state["err_n"] = 0
         health_beat._state["ai"] = {"busy_since": 0.0, "busy_last": 0.0, "busy_n": 0, "last_ok": 0.0}
 
-    def test_incoming_then_outgoing_clears_pending(self):
+    def test_plain_incoming_never_waits(self):
         health_beat.incoming(42, True)
-        self.assertIn("42", health_beat.snapshot()["pending"])
-        health_beat.outgoing(42)
-        self.assertNotIn("42", health_beat.snapshot()["pending"])
+        self.assertEqual(health_beat.snapshot()["pending"], {})
+        self.assertTrue(health_beat.snapshot()["last_in"])
 
-    def test_callbacks_and_group_messages_do_not_wait(self):
-        health_beat.incoming(7, False)
+    def test_question_waits_until_handler_done_not_until_any_send(self):
+        health_beat.question_in("42:5")
+        health_beat.outgoing(42)          # служебное «подождите» не снимает ожидание
+        self.assertIn("42:5", health_beat.snapshot()["pending"])
+        health_beat.question_done("42:5")
         self.assertEqual(health_beat.snapshot()["pending"], {})
 
-    def test_outgoing_to_other_chat_keeps_pending(self):
-        health_beat.incoming(42, True)
-        health_beat.outgoing(43)
-        self.assertIn("42", health_beat.snapshot()["pending"])
+    def test_handler_errors_count_and_reset_on_answer(self):
+        health_beat.handler_error()
+        health_beat.handler_error()
+        self.assertEqual(health_beat.snapshot()["err_n"], 2)
+        health_beat.ai_ok()
+        self.assertEqual(health_beat.snapshot()["err_n"], 0)
+        self.assertTrue(health_beat.snapshot()["last_answer"])
 
     def test_ai_streak_and_reset(self):
         health_beat.ai_busy()
@@ -311,9 +373,8 @@ class HealthBeatTests(unittest.TestCase):
         self.assertIn("pending", data)
 
     def test_beat_snapshot_feeds_guard(self):
-        health_beat.incoming(1, True)
-        health_beat._state["pending"]["1"] = T0 - 400
-        health_beat._state["pending"]["2"] = T0 - 400
+        health_beat._state["pending"]["1:1"] = T0 - 700
+        health_beat._state["pending"]["2:2"] = T0 - 700
         snap = health_beat.snapshot()
         snap["now"] = T0
         snap["last_poll_ok"] = T0 - 5

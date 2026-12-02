@@ -4,7 +4,11 @@
 config/health_beat.json. Здесь только запись отметок, без сети и без сообщений:
 
 - last_poll_ok: когда последний раз успешно вернулся getUpdates (Telegram доставляет обновления);
-- last_in / pending: входящие личные сообщения и те из них, на которые бот ещё не ответил этому человеку;
+- last_in: последнее входящее (любое, только для справки);
+- pending: вопросы, на которые бот ОБЯЗАН ответить (обработчик вопросов к базе знаний): ставит сам обработчик при
+  приёме и снимает, когда обработчик закончил (ответ, заглушка или ошибка). Служебные сообщения (Mini App,
+  вступления, кнопки, ответы в диалогах) сюда не попадают: на них бот по замыслу не отвечает (ложная тревога 02.12);
+- last_answer / err_n: когда обработчик последний раз ответил по существу или заглушкой; сколько раз подряд упал;
 - last_out: когда последний раз успешно ушло сообщение (sendMessage/editMessageText/фото и т.п.);
 - ai: серия ответов-заглушек «спробуйте за годину» (модель недоступна).
 
@@ -34,7 +38,10 @@ _state = {
     "last_poll_ok": 0.0,
     "last_in": 0.0,
     "last_out": 0.0,
-    "pending": {},   # chat_id (str) -> время первого неотвеченного входящего
+    "last_answer": 0.0,
+    "err_n": 0,
+    "err_last": 0.0,
+    "pending": {},   # «человек:сообщение» -> время приёма вопроса, пока обработчик не закончил
     "ai": {"busy_since": 0.0, "busy_last": 0.0, "busy_n": 0, "last_ok": 0.0},
 }
 _installed = False
@@ -52,21 +59,36 @@ def poll_ok() -> None:
     _state["last_poll_ok"] = _now()
 
 
-def incoming(chat_id, private_message: bool) -> None:
-    """Входящее от человека. В pending попадают только личные сообщения (на кнопки отвечают иначе)."""
+def incoming(chat_id=None, private_message: bool = False) -> None:
+    """Любое входящее от человека (только отметка времени)."""
+    with _lock:
+        _state["last_in"] = _now()
+
+
+def question_in(key) -> None:
+    """Обработчик принял вопрос, на который обязан ответить. key = «id человека:id сообщения»."""
     now = _now()
     with _lock:
         _state["last_in"] = now
-        if private_message and chat_id is not None:
-            _state["pending"].setdefault(str(chat_id), now)
+        _state["pending"][str(key)] = now
 
 
-def outgoing(chat_id) -> None:
-    now = _now()
+def question_done(key) -> None:
+    """Обработчик закончил (ответом, заглушкой или ошибкой): вопрос больше не ждёт."""
     with _lock:
-        _state["last_out"] = now
-        if chat_id is not None:
-            _state["pending"].pop(str(chat_id), None)
+        _state["pending"].pop(str(key), None)
+
+
+def handler_error() -> None:
+    """Обработчик вопросов упал с исключением."""
+    with _lock:
+        _state["err_n"] += 1
+        _state["err_last"] = _now()
+
+
+def outgoing(chat_id=None) -> None:
+    with _lock:
+        _state["last_out"] = _now()
 
 
 def ai_busy() -> None:
@@ -74,6 +96,8 @@ def ai_busy() -> None:
     now = _now()
     with _lock:
         ai = _state["ai"]
+        _state["last_answer"] = now
+        _state["err_n"] = 0
         if not ai["busy_since"]:
             ai["busy_since"] = now
         ai["busy_last"] = now
@@ -85,6 +109,8 @@ def ai_ok() -> None:
     now = _now()
     with _lock:
         ai = _state["ai"]
+        _state["last_answer"] = now
+        _state["err_n"] = 0
         ai["last_ok"] = now
         ai["busy_since"] = 0.0
         ai["busy_n"] = 0
@@ -129,11 +155,8 @@ def _on_update(update, context=None) -> None:
         user = update.effective_user
         if chat is None or user is None or getattr(user, "is_bot", False):
             return
-        private = chat.type == "private"
-        if update.message is not None:
-            incoming(chat.id, private)
-        elif update.callback_query is not None or update.edited_message is not None:
-            incoming(chat.id, False)
+        if update.message is not None or update.callback_query is not None or update.edited_message is not None:
+            incoming()
     except Exception:
         logger.debug("health beat update hook failed", exc_info=True)
 

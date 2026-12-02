@@ -9,8 +9,9 @@
      в час) или перезапускается по кругу (>=3 старта за 30 мин); Docker не отвечает;
   а2) бот жив, но не пишет отметку жизни config/health_beat.json дольше 3 мин (зависание), счёт тревоги от 10 мин;
   б) нет успешного getUpdates дольше 10 мин (Telegram не доставляет обновления; бот на polling);
-  в) личные сообщения без ответа: >=2 человека ждут дольше 5 мин, либо один ждёт дольше 30 мин;
-     нет входящих = нет тревоги (ночью и в тихие часы);
+  в) вопросы к базе знаний, на которые бот обязан ответить (отметку ставит обработчик): >=2 человека ждут дольше
+     10 мин, либо один ждёт дольше 30 мин и после него бот никому не отвечал, либо обработчик упал 3 раза подряд;
+     служебные и необязательные входящие не считаются; нет входящих = нет тревоги;
   г) модель недоступна: бот отвечает заглушкой «спробуйте за годину» непрерывно >=30 мин (>=3 раза) — отдельной строкой.
 
 Сообщение Артёму: @Inspektor_gadget_agent (личное), одно при сбое, повтор не чаще раза в 2 часа, одно «снова
@@ -50,9 +51,11 @@ CFG = {
     "loop_window": 1800,
     "loop_starts": 3,
     "poll_gap": 600,
-    "unanswered_each": 300,
+    "unanswered_each": 600,    # 02.12: обязательный ответ, ждут дольше 10 мин
     "unanswered_two": 2,
     "unanswered_single": 1800,
+    "err_streak": 3,
+    "err_keep": 3600,
     "ai_streak": 1800,
     "ai_min_n": 3,
     "ai_keep": 10800,
@@ -197,12 +200,24 @@ def evaluate_conditions(snap: dict, st: dict, now: float) -> dict:
         conds["no_poll"] = {"onset": poll, "ready": True,
                             "text": f"бот не получает обновления от Telegram ({minutes(now - poll)} мин без опроса)"}
 
+    # в) только вопросы, на которые обработчик ОБЯЗАН ответить (отметку ставит сам бот, см. health_beat)
     pend = sorted(float(v) for v in (beat.get("pending") or {}).values())
-    ages = [now - t for t in pend]
+    people = {}
+    for key, v in (beat.get("pending") or {}).items():
+        people.setdefault(str(key).split(":")[0], float(v))
+    ages = [now - t for t in people.values()]
     late = [a for a in ages if a >= CFG["unanswered_each"]]
-    if len(late) >= CFG["unanswered_two"] or (ages and max(ages) >= CFG["unanswered_single"]):
+    last_answer = float(beat.get("last_answer", 0))
+    err_n, err_last = int(beat.get("err_n", 0)), float(beat.get("err_last", 0))
+    if len(late) >= CFG["unanswered_two"]:
         conds["unanswered"] = {"onset": pend[0], "ready": True,
-                               "text": f"людям не отвечает: ждут ответа {len(late) or 1} чел., самому давнему {minutes(max(ages))} мин"}
+                               "text": f"вопросы людей зависли: {len(late)} чел. ждут ответа, самому давнему {minutes(max(ages))} мин"}
+    elif pend and max(ages) >= CFG["unanswered_single"] and last_answer < pend[0]:
+        conds["unanswered"] = {"onset": pend[0], "ready": True,
+                               "text": f"вопрос завис {minutes(max(ages))} мин, других ответов за это время не было"}
+    if err_n >= CFG["err_streak"] and now - err_last <= CFG["err_keep"]:
+        conds["handler_errors"] = {"onset": err_last, "ready": True,
+                                   "text": f"обработчик вопросов упал {err_n} раз подряд"}
 
     ai = beat.get("ai") or {}
     since, last, n = float(ai.get("busy_since", 0)), float(ai.get("busy_last", 0)), int(ai.get("busy_n", 0))
@@ -212,7 +227,7 @@ def evaluate_conditions(snap: dict, st: dict, now: float) -> dict:
     return conds
 
 
-PRIORITY = ["container_down", "restart_loop", "beat_stale", "no_poll", "unanswered"]
+PRIORITY = ["container_down", "restart_loop", "beat_stale", "no_poll", "unanswered", "handler_errors"]
 
 
 def headline(conds: dict) -> str:
@@ -394,7 +409,7 @@ def describe(snap: dict, now: float) -> list:
     lines.append(f"последнее входящее: {age(beat.get('last_in'))}")
     lines.append(f"последнее исходящее: {age(beat.get('last_out'))}")
     pend = beat.get("pending") or {}
-    lines.append(f"ждут ответа: {len(pend)}" + (f", самому давнему {minutes(now - min(float(v) for v in pend.values()))} мин" if pend else ""))
+    lines.append(f"вопросов в обработке: {len(pend)}" + (f", самому давнему {minutes(now - min(float(v) for v in pend.values()))} мин" if pend else ""))
     ai = beat.get("ai") or {}
     lines.append("модель: заглушек подряд " + (f"{ai.get('busy_n')} с {berlin_hm(ai['busy_since'])}" if ai.get("busy_since") else "нет"))
     return lines

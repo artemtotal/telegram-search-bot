@@ -1941,6 +1941,23 @@ def _delete_wait_indicator(indicator) -> None:
 # ── Main handler ──────────────────────────────────────────────────────────
 
 def handle_ai_query(update: Update, context: CallbackContext) -> None:
+    """Обёртка: отметка «вопрос принят/обработан» для внешнего сторожа (02.12.2026), сама работа ниже."""
+    key = None
+    try:
+        if update.message and update.message.text and _extract_query(update.message.text) is not None:
+            uid = update.effective_user.id if update.effective_user else 0
+            key = f"{uid}:{update.message.message_id}"
+            health_beat.question_in(key)
+    except Exception:
+        key = None
+    try:
+        return _handle_ai_query(update, context)
+    finally:
+        if key is not None:
+            health_beat.question_done(key)
+
+
+def _handle_ai_query(update: Update, context: CallbackContext) -> None:
     """Main handler: FAQ lookup first, then deep chat history search."""
     if not update.message or not update.message.text:
         return
@@ -2186,6 +2203,7 @@ def handle_ai_query(update: Update, context: CallbackContext) -> None:
 
     except Exception as e:
         logger.error(f"AI handler error: {e}", exc_info=True)
+        health_beat.handler_error()
         try:
             update.message.reply_text("Виникла помилка. Спробуйте пізніше.")
         except Exception:
