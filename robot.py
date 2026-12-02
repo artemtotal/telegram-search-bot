@@ -79,6 +79,9 @@ _REQUEST_KWARGS = {
 }
 updater = Updater(token=bot_token, workers=8, request_kwargs=_REQUEST_KWARGS)
 dispatcher = updater.dispatcher
+# 02.12.2026: отметки «жив и отвечает» для внешнего сторожа на хосте (config/health_beat.json), на работу бота не влияют
+from user_jobs import health_beat
+health_beat.install(updater)
 
 job = updater.job_queue
 job.run_once(set_bot_commands, 30)

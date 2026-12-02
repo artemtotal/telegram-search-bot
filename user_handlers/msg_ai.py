@@ -1411,6 +1411,7 @@ def _queue_ai_failure(reason: str) -> None:
 
 
 AI_BUSY_TEXT = "Зараз не можу відповісти, спробуйте за годину."
+from user_jobs import health_beat  # 02.12.2026: серия заглушек «спробуйте за годину» видна внешнему сторожу
 
 
 def _call_ai(prompt: str, max_tokens: int = 8192, timeout: int = 90,
@@ -2171,13 +2172,16 @@ def handle_ai_query(update: Update, context: CallbackContext) -> None:
         answer = _call_ai(prompt, max_tokens=8192, timeout=120)
 
         if answer == "RATE_LIMIT":
+            health_beat.ai_busy()
             update.message.reply_text(AI_BUSY_TEXT)
             return
         if not answer:
+            health_beat.ai_busy()
             update.message.reply_text(AI_BUSY_TEXT)
             return
         answer = _normalize_source_line(answer, top_msgs)
         _send_answer(update.message, answer)
+        health_beat.ai_ok()
         logger.info("AI answer sent for query: %r", query)
 
     except Exception as e:
