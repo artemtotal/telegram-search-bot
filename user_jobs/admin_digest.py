@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 import pytz
+from telegram.error import BadRequest
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +117,105 @@ def pending() -> List[dict]:
     except Exception:
         logger.exception("Could not read the admin alert queue")
         return []
+    delivered = _state().get("delivered_upto", 0.0)   # уже доставленное не показываем второй раз
+    out = [e for e in out if float(e["ts"]) > delivered]
     return sorted(out, key=lambda e: float(e["ts"]))
+
+
+def _state_path() -> str:
+    return _path() + ".state.json"
+
+
+def _state() -> dict:
+    try:
+        with open(_state_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {k: float(v) for k, v in data.items() if isinstance(v, (int, float))}
+    except Exception:
+        return {}
+
+
+def _save_state(**changes: float) -> None:
+    try:
+        with _lock:
+            data = _state()
+            data.update(changes)
+            tmp = _state_path() + ".tmp"
+            os.makedirs(os.path.dirname(tmp) or ".", exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, _state_path())
+    except Exception:
+        logger.exception("Could not save the admin digest state")
+
+
+def mark_delivered(upto_ts: float) -> None:
+    """Пометка «доставлено до ts»: события до неё больше не попадут в сводку, даже если чистка файла не удалась."""
+    if upto_ts > _state().get("delivered_upto", 0.0):
+        _save_state(delivered_upto=upto_ts)
+
+
+def last_ok_until() -> float:
+    """Конец окна последней доставленной вечерней сводки (0 - не было)."""
+    return _state().get("last_ok_until", 0.0)
+
+
+def set_last_ok(until_ts: float) -> None:
+    _save_state(last_ok_until=until_ts)
+
+
+RETRY_PAUSES = (5, 20, 60)   # секунд перед 2-й, 3-й и 4-й попыткой при сетевой ошибке
+
+
+def send_with_retry(bot, chat_id, text: str, html_mode: bool = True, sleep=None) -> Tuple[bool, str]:
+    """Отправка сводки админу. Ошибка разметки - сразу повтор простым текстом; сеть и прочее - повторы
+    через 5, 20, 60 с. Возвращает (доставлено, причина неудачи)."""
+    as_html = html_mode
+    plain_from_html = False
+    attempt = 0
+    while True:
+        body = _plain(text) if plain_from_html else text
+        try:
+            bot.send_message(
+                chat_id=chat_id, text=body[:4096], parse_mode="HTML" if as_html else None,
+                disable_web_page_preview=True,
+            )
+            return True, ""
+        except BadRequest as exc:
+            if as_html and "parse entities" in str(exc).lower():
+                as_html, plain_from_html = False, True
+                logger.warning("Admin digest: bad markup (%s), retrying as plain text", exc)
+                continue
+            return False, f"BadRequest: {exc}"
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            if attempt >= len(RETRY_PAUSES):
+                return False, reason
+            logger.warning("Admin digest: send failed (%s), retry in %s s", reason, RETRY_PAUSES[attempt])
+            (sleep or time.sleep)(RETRY_PAUSES[attempt])
+            attempt += 1
+
+
+def safe_html_cut(text: str, limit: int) -> str:
+    """Обрезать HTML до limit знаков, не оставив оборванный тег, и закрыть открытые теги."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if cut.rfind("<") > cut.rfind(">"):
+        cut = cut[:cut.rfind("<")]
+    amp = cut.rfind("&")
+    if amp > cut.rfind(";") and len(cut) - amp <= 10:
+        cut = cut[:amp]
+    stack: List[str] = []
+    for m in re.finditer(r"<(/?)([a-zA-Z]+)[^>]*>", cut):
+        name = m.group(2).lower()
+        if m.group(1):
+            if name in stack:
+                while stack and stack.pop() != name:
+                    pass
+        else:
+            stack.append(name)
+    return cut + "".join(f"</{n}>" for n in reversed(stack))
 
 
 def ack(upto_ts: float) -> None:
@@ -205,7 +304,7 @@ def _line(g: dict) -> str:
     if g["body"]:
         body = g["body"]
         if len(body) > MAX_BODY_CHARS:
-            body = body[:MAX_BODY_CHARS - 1] + "…"
+            body = safe_html_cut(body, MAX_BODY_CHARS - 1) + "…"
         lines = [lines[0], when, "", body]   # тело уже размечено HTML вызвавшей службой
     return "\n".join(lines)
 
@@ -231,5 +330,5 @@ def build() -> Tuple[str, float]:
         out.append("\n\n".join(_line(g) for g in items))
     text = "\n".join(out)
     if len(text) > MAX_BLOCK_CHARS:
-        text = text[:MAX_BLOCK_CHARS].rsplit("\n", 1)[0] + "\n…остальное обрезано"
+        text = safe_html_cut(text[:MAX_BLOCK_CHARS].rsplit("\n", 1)[0], MAX_BLOCK_CHARS) + "\n…остальное обрезано"
     return text, upto

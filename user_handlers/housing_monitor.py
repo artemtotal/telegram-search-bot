@@ -1287,18 +1287,28 @@ def daily_filter_summary_job(context: CallbackContext) -> None:
     if not ADMIN_ID:
         return
     until = datetime.utcnow()
-    text = filter_summary_text(context.bot, until - timedelta(days=1), until)
+    since = until - timedelta(days=1)
+    days = 1
+    # 03.12.2026: если предыдущая вечерняя сводка не дошла, окно растёт до последней доставленной (не больше 3 суток).
+    last_ok = admin_digest.last_ok_until()
+    if last_ok:
+        gap = until - datetime.utcfromtimestamp(last_ok)
+        if gap > timedelta(days=1, hours=12):
+            since = max(until - timedelta(days=3), datetime.utcfromtimestamp(last_ok))
+            days = max(2, round((until - since).total_seconds() / 86400))
+    text = filter_summary_text(context.bot, since, until)
     try:
         # 26.11.2026: один рядок про схожі на рекламу повідомлення повз оплату (тіньовий підрахунок, у чат нічого не пишемо).
         from user_handlers import ad_shadow
 
-        shadow = ad_shadow.summary_text(until - timedelta(days=1), until)
+        shadow = ad_shadow.summary_text(since, until)
     except Exception:
         logger.exception("Could not build the ad shadow line")
         shadow = ""
     if shadow:
         text = f"{text}\n\n{shadow}" if text else shadow
     # 02.12.2026: сюди же копятся ошибки и предупреждения служб за сутки (user_jobs/admin_digest).
+    errors_count = len(admin_digest.pending())
     errors, errors_upto = admin_digest.build()
     parts = [text] if text else []
     if errors:
@@ -1308,22 +1318,28 @@ def daily_filter_summary_job(context: CallbackContext) -> None:
             parts.append(errors)
     if not parts:
         # Тихий день - нема про що писати, окреме «нічого не сталося» теж спам.
+        admin_digest.set_last_ok(until.replace(tzinfo=timezone.utc).timestamp())
         return
+    if days > 1:
+        words = {2: "два дня", 3: "три дня"}
+        parts[0] = f"⚠️ <b>Сводка за {words.get(days, f'{days} дн.')}</b>: предыдущая вечерняя не дошла.\n\n{parts[0]}"
     errors_sent = not errors
+    failures = []
     for part in parts:
-        for plain in (False, True):
-            try:
-                context.bot.send_message(
-                    chat_id=ADMIN_ID, text=re.sub(r"<[^>]+>", "", part) if plain else part,
-                    parse_mode=None if plain else "HTML", disable_web_page_preview=True,
-                )
-                if errors and part.endswith(errors):
-                    errors_sent = True
-                break
-            except Exception:
-                logger.exception("Could not send the daily filter summary (plain=%s)", plain)
+        ok, reason = admin_digest.send_with_retry(context.bot, ADMIN_ID, part)
+        if ok:
+            if errors and part.endswith(errors):
+                errors_sent = True
+            logger.info("Вечерняя сводка ушла: %s знаков, ошибок в блоке %s", len(part), errors_count if part.endswith(errors) and errors else 0)
+        else:
+            failures.append(reason)
+            logger.error("Вечерняя сводка НЕ ушла: %s (%s знаков)", reason, len(part))
+    # Копилку чистим только после подтверждённой доставки блока ошибок; пометка «доставлено до» не даёт дублей.
     if errors_upto and errors_sent:
+        admin_digest.mark_delivered(errors_upto)
         admin_digest.ack(errors_upto)
+    if not failures:
+        admin_digest.set_last_ok(until.replace(tzinfo=timezone.utc).timestamp())
 
 
 def _clear_recent_offer_keyboard(query) -> None:

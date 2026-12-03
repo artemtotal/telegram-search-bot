@@ -1890,10 +1890,13 @@ def daily_slow_search_summary_job(context: CallbackContext) -> None:
     text = slow_search_summary_text(until - timedelta(days=1), until)
     if not text:
         return
-    try:
-        context.bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode=None, disable_web_page_preview=True)
-    except Exception:
-        logger.exception("Could not send the slow search summary")
+    from user_jobs import admin_digest
+
+    ok, reason = admin_digest.send_with_retry(context.bot, ADMIN_ID, text, html_mode=False)
+    if ok:
+        logger.info("Сводка медленных поисков ушла: %s знаков", len(text))
+    else:
+        logger.error("Сводка медленных поисков НЕ ушла: %s", reason)
 
 
 def _send_answer(message, text: str) -> None:

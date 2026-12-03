@@ -124,11 +124,78 @@ class DailyJobTests(unittest.TestCase):
 
         bot = mock.Mock()
         bot.send_message.side_effect = RuntimeError("telegram down")
-        with mock.patch.object(housing_monitor, "ADMIN_ID", 312029534), \
+        with mock.patch("user_jobs.admin_digest.time.sleep") as slept, \
+             mock.patch.object(housing_monitor, "ADMIN_ID", 312029534), \
              mock.patch.object(housing_monitor, "filter_summary_text", return_value=""), \
              mock.patch("user_handlers.ad_shadow.summary_text", return_value=""):
             housing_monitor.daily_filter_summary_job(SimpleNamespace(bot=bot))
         self.assertEqual(len(admin_digest.pending()), 1)
+        self.assertEqual([c.args[0] for c in slept.call_args_list], [5, 20, 60])
+        self.assertEqual(bot.send_message.call_count, 4)
+        self.assertEqual(admin_digest.last_ok_until(), 0.0)
+
+    def _job(self, bot, summary="", utcnow=None):
+        from types import SimpleNamespace
+        from user_handlers import housing_monitor
+
+        with mock.patch("user_jobs.admin_digest.time.sleep"), \
+             mock.patch.object(housing_monitor, "ADMIN_ID", 312029534), \
+             mock.patch.object(housing_monitor, "filter_summary_text", return_value=summary) as fst, \
+             mock.patch("user_handlers.ad_shadow.summary_text", return_value=""), \
+             mock.patch.object(admin_digest, "_still_failing", return_value=True):
+            housing_monitor.daily_filter_summary_job(SimpleNamespace(bot=bot))
+        return fst
+
+    def test_network_error_is_retried_and_events_cleared_only_after_delivery(self):
+        from telegram.error import NetworkError
+
+        admin_digest.queue("a:fetch", "⚠️ <b>Сбой А</b>\nПричина: x")
+        bot = mock.Mock()
+        bot.send_message.side_effect = [NetworkError("Connection reset by peer"), None]
+        self._job(bot, "📊 сводка")
+        self.assertEqual(bot.send_message.call_count, 2)
+        self.assertEqual(admin_digest.pending(), [])
+        self.assertGreater(admin_digest.last_ok_until(), 0)
+
+    def test_bad_markup_goes_plain_at_once_without_pause(self):
+        from telegram.error import BadRequest
+
+        admin_digest.queue("a:fetch", "⚠️ <b>Сбой А</b>\nПричина: x")
+        bot = mock.Mock()
+        bot.send_message.side_effect = [BadRequest("Can't parse entities: unclosed start tag"), None]
+        with mock.patch("user_jobs.admin_digest.time.sleep") as slept:
+            ok, _ = admin_digest.send_with_retry(bot, 1, "<b>Сбой <i>А</b>")
+        self.assertTrue(ok)
+        slept.assert_not_called()
+        self.assertIsNone(bot.send_message.call_args.kwargs["parse_mode"])
+        self.assertNotIn("<", bot.send_message.call_args.kwargs["text"])
+
+    def test_delivered_mark_prevents_duplicates_even_if_cleanup_fails(self):
+        with mock.patch.object(admin_digest, "_now", return_value=1000.0):
+            admin_digest.queue("a", "x")
+        admin_digest.mark_delivered(1000.0)
+        self.assertEqual(admin_digest.pending(), [])
+
+    def test_missed_evening_extends_the_window_and_is_labelled(self):
+        from datetime import datetime, timedelta, timezone
+
+        admin_digest.queue("a:fetch", "⚠️ <b>Сбой А</b>\nПричина: x")
+        two_days_ago = (datetime.utcnow() - timedelta(days=2)).replace(tzinfo=timezone.utc).timestamp()
+        admin_digest.set_last_ok(two_days_ago)
+        bot = mock.Mock()
+        fst = self._job(bot, "📊 сводка")
+        since = fst.call_args.args[1]
+        self.assertGreater(datetime.utcnow() - since, timedelta(days=1, hours=23))
+        self.assertIn("за два дня", bot.send_message.call_args.kwargs["text"])
+
+
+class SafeCutTests(unittest.TestCase):
+    def test_cut_never_leaves_open_tag(self):
+        text = "<b>заголовок</b>\n" + "<a href=\"https://example.com/x\">ссылка</a> " * 50
+        for limit in range(20, 200, 7):
+            out = admin_digest.safe_html_cut(text, limit)
+            self.assertEqual(out.count("<a "), out.count("</a>"))
+            self.assertEqual(out.count("<"), out.count(">"))
 
 
 class NoInstantAdminAlertsTests(unittest.TestCase):
