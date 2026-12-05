@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackContext, CallbackQueryHandler, Filters, MessageHandler
 
-from user_handlers import masters_hint
+from user_handlers import masters_hint, search_speed
 
 from user_jobs import kb_common as kb
 
@@ -79,11 +79,35 @@ def _search_terms(query: str) -> List[str]:
         return []
 
 
-def retrieve(query: str) -> Tuple[List[dict], List[dict]]:
+def _vector_ids(query: str) -> List[int]:
+    try:
+        return [cid for cid, score in kb.vector_search(kb.embed([query])[0], 60)
+                if score >= 0.45]
+    except Exception as exc:
+        logger.warning("KB vector search failed: %s", exc)
+        return []
+
+
+def retrieve(query: str, timings: Optional[search_speed.Timings] = None) -> Tuple[List[dict], List[dict]]:
     """(cards, raw messages not yet read by the builder)."""
-    stems = _search_terms(query)
+    timings = search_speed.get_timings(timings)
+
+    def _terms_step() -> List[str]:
+        with timings.step("terms"):
+            return _search_terms(query)
+
+    def _vector_step() -> List[int]:
+        with timings.step("kb_vector"):
+            return _vector_ids(query)
+
+    # 05.12.2026: search words (model or local rules) and embedding + vector
+    # search do not depend on each other: run them at the same time. The vector
+    # search also no longer waits inside the database lock.
+    step = search_speed.run_parallel({"terms": _terms_step, "vector": _vector_step})
+    stems = step.get("terms") or []
+    vector_ids = step.get("vector") or []
     match = kb.fts_query([query], stems)
-    with _db_lock:
+    with timings.step("kb_fts"), _db_lock:
         store = _store()
         try:
             fts_ids: List[int] = []
@@ -92,12 +116,6 @@ def retrieve(query: str) -> Tuple[List[dict], List[dict]]:
                     "SELECT rowid FROM cards_fts WHERE cards_fts MATCH ? ORDER BY rank LIMIT 60",
                     (match,),
                 )]
-            vector_ids: List[int] = []
-            try:
-                vector_ids = [cid for cid, score in kb.vector_search(kb.embed([query])[0], 60)
-                              if score >= 0.45]
-            except Exception as exc:
-                logger.warning("KB vector search failed: %s", exc)
             ids = _rrf([vector_ids, fts_ids])[:CARDS_FOR_ANSWER]
             cards = []
             if ids:
@@ -196,9 +214,11 @@ PROACTIVE_EXTRA = """
 """
 
 
-def answer(query: str, proactive: bool = False) -> Tuple[str, List[dict]]:
+def answer(query: str, proactive: bool = False,
+           timings: Optional[search_speed.Timings] = None) -> Tuple[str, List[dict]]:
     """(answer text, source dicts with link/date) — ("", []) if nothing usable."""
-    cards, raw = retrieve(query)
+    timings = search_speed.get_timings(timings)
+    cards, raw = retrieve(query, timings)
     if not cards and not raw:
         return "", []
     prompt = ANSWER_PROMPT.format(
@@ -207,7 +227,9 @@ def answer(query: str, proactive: bool = False) -> Tuple[str, List[dict]]:
         context=_context(cards, raw),
         query=query,
     )
-    text, model = kb.chat(prompt, kb.ANSWER_MODELS, timeout=100, max_tokens=3000)
+    with timings.step("answer"):
+        text, model = kb.chat(prompt, kb.ANSWER_MODELS, timeout=100, max_tokens=3000)
+    timings.note("model", model or "-")
     logger.info("KB answer by %s (%d chars)", model, len(text))
     if not text or (proactive and text.strip().upper().startswith("SKIP")):
         return "", []

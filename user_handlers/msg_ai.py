@@ -22,7 +22,7 @@ from telegram.ext import CallbackContext, MessageHandler, Filters
 
 from database import Chat, DBSession, Message, SlowSearch, User
 from user_jobs.local_embeddings import LOCAL_COLLECTION
-from user_handlers import kb_search
+from user_handlers import kb_search, search_speed
 
 # ── ChromaDB (lazy init) ──────────────────────────────────────────────────
 _chroma_col = None
@@ -1260,17 +1260,37 @@ def _search_keywords_with_fallback(session, chat_ids: List[int],
     recent_days = int(os.getenv("SEARCH_RECENT_DAYS", "730"))
     cutoff = datetime.utcnow() - timedelta(days=recent_days)
     deadline = time.monotonic() + KEYWORD_SEARCH_BUDGET_SECONDS
-    recent_ids = _search_keyword_ids(
-        session, chat_ids, keywords, anchor_words, since=cutoff, deadline=deadline,
-    )
+    want_history = bool(provider_query or ALWAYS_SEARCH_HISTORY)
+
+    def _recent():
+        return _search_keyword_ids(
+            session, chat_ids, keywords, anchor_words, since=cutoff, deadline=deadline,
+        )
+
+    def _older(own_session: bool = False):
+        # 05.12.2026: in a thread, a DB session of its own (a session is not shared between threads).
+        sess = DBSession() if own_session else session
+        try:
+            return _search_keyword_ids(
+                sess, chat_ids, keywords, anchor_words, before=cutoff, deadline=deadline,
+            )
+        finally:
+            if own_session:
+                sess.close()
+
+    if want_history and search_speed.parallel_enabled():
+        # Recent years and older years do not depend on each other: run both at once.
+        found = search_speed.run_parallel({"recent": _recent, "older": lambda: _older(True)})
+        recent_ids = found.get("recent") or []
+        historical_ids = found.get("older") or []
+    else:
+        recent_ids = _recent()
+        historical_ids = _older() if want_history else []
     logger.info(f"Keyword search (last {recent_days}d): {len(recent_ids)} ids")
 
     # 31.10.2026: older years always get their own quota (not only for provider
     # questions) - the chat's busiest year 2022 holds a lot of answers.
-    if provider_query or ALWAYS_SEARCH_HISTORY:
-        historical_ids = _search_keyword_ids(
-            session, chat_ids, keywords, anchor_words, before=cutoff, deadline=deadline,
-        )
+    if want_history:
         logger.info(f"Provider keyword quota (older history): {len(historical_ids)} ids")
         ids = list(dict.fromkeys(recent_ids + historical_ids))
     elif len(recent_ids) < 5:
@@ -1493,7 +1513,15 @@ def _llm_search_terms(query: str) -> List[str]:
 
     Hand-written synonym lists only cover topics someone thought of; this
     makes "грузчики" also find "перевезення меблів" / "Umzug" / "Sprinter".
+
+    05.12.2026: a short, simple question (1-3 significant words with known
+    synonyms) gets its words locally, without waiting for the model
+    (PB_LOCAL_TERMS=0 turns this off).
     """
+    local = search_speed.local_terms(query)
+    if local is not None:
+        logger.info(f"Local search terms (no model): {local}")
+        return local
     raw = _call_ai(LLM_TERMS_PROMPT.format(query=query[:300]), max_tokens=400,
                    timeout=20, model=FAST_AI_MODEL)
     match = re.search(r"\[.*\]", raw or "", re.S)
@@ -1517,58 +1545,7 @@ def _expand_keywords(query: str) -> List[str]:
     query_lower = query.lower().strip()
     words = [w.strip("?!.,;:") for w in query_lower.split() if len(w.strip("?!.,;:")) > 2]
 
-    # Static synonym expansion tables
-    SYNONYMS = {
-        # Dentists / medical
-        "стоматолог": ["стоматолог", "зубной", "зубна", "дантист", "zahnarzt", "dentist",
-                       "стоматология", "стоматологическая", "лечение зубов"],
-        "зубной": ["зубной", "зубна", "стоматолог", "дантист", "zahnarzt", "dentist"],
-        "стоматология": ["стоматолог", "стоматология", "zahnarzt", "зубной"],
-        "zahnarzt": ["zahnarzt", "zahnärzte", "zahnbehandlung", "dentist", "стоматолог"],
-        "врач": ["врач", "врачи", "доктор", "лікар", "arzt", "ärzte", "доктор", "медик"],
-        "доктор": ["доктор", "врач", "врачи", "лікар", "arzt", "arztpraxis"],
-        # Hair / beauty
-        "парикмахер": ["парикмахер", "парикмахерская", "перукар", "friseur", "friseurin",
-                       "барбер", "barber", "стрижка", "стрижки", "стригу", "стригут"],
-        "стрижка": ["стрижка", "стрижки", "стригу", "прическа", "укладка", "зачіска", "friseur"],
-        # Services / repairs
-        "ремонт": ["ремонт", "ремонту", "отремонтировать", "ремонтирование", "reparieren", "reparatur",
-                   "муж на час", "чоловік на годину", "бытовой мастер", "побутовий майстер"],
-        "муж": ["муж на час", "чоловік на годину", "мастер", "майстер", "ремонт", "сборка мебели",
-                "збірка меблів", "установка кухни", "встановлення кухні", "подключение техники"],
-        "мебел": ["мебель", "мебели", "меблів", "сборка мебели", "збірка меблів", "кухня", "кухні"],
-        "кухн": ["кухня", "кухни", "кухні", "установка кухни", "встановлення кухні", "мебель", "меблів"],
-        "подключ": ["подключение", "подключить", "підключення", "підключити", "электроприбор", "електроприлад"],
-        "перевозк": ["перевозк", "перевезен", "транспорт", "transport", "umzug"],
-        "перевозчик": ["перевозчик", "перевізник", "перевезення", "перевозка", "посилки", "посылки"],
-        "перевізник": ["перевізник", "перевозчик", "перевезення", "перевозка", "посилки", "посылки"],
-        "перевозит": ["перевозит", "перевозчик", "перевізник", "перевезення", "посилки", "посылки"],
-        "посылк": ["посылки", "посилки", "перевезення", "перевозка", "нова пошта", "новая почта"],
-        "посилк": ["посилки", "посылки", "перевезення", "перевозка", "нова пошта", "новая почта"],
-        # Medical specialties
-        "стоматолог": ["стоматолог", "зубной", "зубна", "zahnarzt", "dentist", "лечение зубов"],
-        "мануал": ["мануальщик", "мануальная терапия", "костоправ", "остеопат", "физиотерапевт", "массаж"],
-        "костоправ": ["костоправ", "мануальщик", "остеопат", "физиотерапевт", "массаж"],
-        "лікар": ["лікар", "врач", "доктор", "arzt", "praxis"],
-        "педіатр": ["педіатр", "педиатр", "kinderarzt", "детский врач", "дитячий лікар"],
-        "гастро": ["гастроентеролог", "gastroenterolog", "гастроскоп", "колоноскоп",
-                   "фгс", "-gastro."],
-        "gastro": ["гастроентеролог", "gastroenterolog", "гастроскоп", "колоноскоп", "-gastro."],
-        "колоноскоп": ["колоноскоп", "koloskopie", "гастроентеролог", "gastroenterolog"],
-        # Food / florist
-        "торт": ["торт", "торты", "тортики", "кондитер", "выпечка", "випічка", "бенто", "капкейк"],
-        "тортики": ["торт", "торты", "тортики", "кондитер", "выпечка", "випічка", "бенто", "капкейк"],
-        "кондитер": ["кондитер", "торт", "торты", "выпечка", "випічка", "десерт"],
-        "флорист": ["флорист", "флористка", "букет", "цветочный магазин", "квітковий магазин"],
-        "букет": ["букет", "флорист", "флористка", "цветочный магазин", "квітковий магазин"],
-        "уборк": ["уборк", "убираю", "клининг", "reinigung", "putzen"],
-        # Education / language
-        "мов": ["мов", "язык", "sprache", "language", "німецьк", "deutsch", "english"],
-        "курс": ["курс", "курси", "навчання", "обучение", "unterricht", "тренинг"],
-        # Documents / legal
-        "документ": ["документ", "документи", "документы", "unterlagen", "dokument"],
-        "виза": ["виза", "віза", "visum", "aufenthalt"],
-    }
+    SYNONYMS = search_speed.SYNONYMS
 
     # Find matching synonyms and also include original query words
     result = set()
@@ -1968,14 +1945,17 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
     if query is None:
         return
 
+    timings = search_speed.Timings()
+    path = "?"
+    # 05.12.2026: "typing..." at once and every 4 s until the answer is sent,
+    # so the person sees the bot is working (Telegram drops it after ~5 s).
+    chat_id = update.effective_chat.id
+    typing = search_speed.TypingKeeper(
+        lambda: context.bot.send_chat_action(chat_id=chat_id, action="typing")
+    ).start()
     wait_indicator = _create_wait_indicator(update)
     slow_fallback = _SlowSearchFallbackNotifier(update.message, query)
     slow_fallback.start()
-
-    try:
-        context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
-    except Exception:
-        pass
 
     # ── 0. Normalize long queries ─────────────────────────────────────────
     # Distill verbose/conversational messages into a concise search intent
@@ -2010,14 +1990,18 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
         # answer from it; the keyword pipeline below stays as the fallback.
         if kb_search.ready():
             try:
-                kb_text, kb_sources = kb_search.answer(query)
+                kb_text, kb_sources = kb_search.answer(query, timings=timings)
             except Exception:
                 logger.exception("Knowledge-base answer failed, using the old search")
                 kb_text, kb_sources = "", []
             if kb_text:
                 _send_answer(update.message, _normalize_source_line(kb_text, kb_sources))
                 logger.info("KB answer sent for query: %r", query)
+                path = "kb"
                 return
+            path = "kb-empty>old"
+        else:
+            path = "old"
 
         chat_ids = [c.id for c in session.query(Chat).filter(Chat.enable == 1).all()]
         if not chat_ids:
@@ -2036,33 +2020,44 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
             f"vacancy: {is_vacancy_query} | anchor: {anchor_words}"
         )
 
-        # ── Step A: Vector search (primary) ───────────────────────────────
+        # ── Step A: Vector search (primary) + search words ───────────────
+        # 05.12.2026: the vector search (separate process) and the search words
+        # (fast model or local rules) do not depend on each other: run both at once.
         vector_ready = _is_vector_ready()
 
-        if vector_ready:
-            if is_vacancy_query:
-                vec_msgs = _vector_search(
-                    query, n_results=60, since_days=VACANCY_RECENT_DAYS,
-                )
-            elif is_temporal:
-                # Temporal: first try last 14 days, fallback to 90 days
-                vec_msgs = _vector_search(query, n_results=50, since_days=14)
-                if len(vec_msgs) < 5:
-                    logger.info("Too few temporal results in 14d, expanding to 90d")
-                    vec_msgs = _vector_search(query, n_results=50, since_days=90)
-            elif is_job_application_advice:
-                # Guidance on CVs, applications, and interviews is durable chat
-                # knowledge. Search the complete vector history directly.
-                vec_msgs = _vector_search(query, n_results=80)
-            else:
+        def _do_vector() -> List[Dict]:
+            if not vector_ready:
+                logger.warning("Vector backend not ready, falling back to keyword search")
+                return []
+            with timings.step("vector"):
+                if is_vacancy_query:
+                    return _vector_search(
+                        query, n_results=60, since_days=VACANCY_RECENT_DAYS,
+                    )
+                if is_temporal:
+                    # Temporal: first try last 14 days, fallback to 90 days
+                    found = _vector_search(query, n_results=50, since_days=14)
+                    if len(found) < 5:
+                        logger.info("Too few temporal results in 14d, expanding to 90d")
+                        found = _vector_search(query, n_results=50, since_days=90)
+                    return found
+                if is_job_application_advice:
+                    # Guidance on CVs, applications, and interviews is durable chat
+                    # knowledge. Search the complete vector history directly.
+                    return _vector_search(query, n_results=80)
                 # Non-temporal: every year at once (31.10.2026, was last year first).
-                vec_msgs = _vector_search(query, n_results=60)
-        else:
-            logger.warning("Vector backend not ready, falling back to keyword search")
-            vec_msgs = []
+                return _vector_search(query, n_results=60)
+
+        def _do_terms() -> List[str]:
+            with timings.step("terms"):
+                return _llm_search_terms(query)
+
+        step_a = search_speed.run_parallel({"vector": _do_vector, "terms": _do_terms})
+        vec_msgs = step_a.get("vector") or []
+        llm_terms = step_a.get("terms") or []
 
         # ── Step B: Keyword fallback / supplement ────────────────────────
-        llm_terms = _llm_search_terms(query)
+        keyword_t0 = time.monotonic()
         if not vector_ready:
             # Vector backend not available — full keyword search
             keywords = _expand_keywords(query) + llm_terms
@@ -2094,6 +2089,8 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
                     provider_query=is_provider_query,
                     full_history=is_job_application_advice,
                 )
+
+        timings.add("keywords", time.monotonic() - keyword_t0)
 
         # Provider names and @usernames live in the user table, not in the
         # message body. Always add their complete posting history as an
@@ -2168,12 +2165,13 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
         )
 
         # ── Step D: Re-rank top-25 ───────────────────────────────────────
-        top_msgs = _rerank(
-            query,
-            all_candidates,
-            top_k=25,
-            preserve_provider_offers=is_provider_query,
-        )
+        with timings.step("rerank"):
+            top_msgs = _rerank(
+                query,
+                all_candidates,
+                top_k=25,
+                preserve_provider_offers=is_provider_query,
+            )
 
         # Step F: build context string
         slow_fallback.update_sources(top_msgs)
@@ -2189,7 +2187,8 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
         )
 
         # Step G: main answer
-        answer = _call_ai(prompt, max_tokens=8192, timeout=120)
+        with timings.step("answer"):
+            answer = _call_ai(prompt, max_tokens=8192, timeout=120)
 
         if answer == "RATE_LIMIT":
             health_beat.ai_busy()
@@ -2203,6 +2202,7 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
         _send_answer(update.message, answer)
         health_beat.ai_ok()
         logger.info("AI answer sent for query: %r", query)
+        path = "old-answer"
 
     except Exception as e:
         logger.error(f"AI handler error: {e}", exc_info=True)
@@ -2212,9 +2212,11 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
         except Exception:
             pass
     finally:
+        typing.stop()
         slow_fallback.cancel()
         session.close()
         _delete_wait_indicator(wait_indicator)
+        logger.info(timings.line(query, path))
 
 
 # Handler registration
