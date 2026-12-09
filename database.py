@@ -345,6 +345,9 @@ class HousingAccessUser(Base):
     # kept for good (see `_pause_access` in housing_monitor.py). The column
     # stays because SQLite can't drop it cheaply and old rows still carry it.
     trial_grace_ends_at = Column(DATETIME)
+    # Тариф (HOUSING_TIERS=1, user_jobs/housing_tiers.py): bot / plus / max. None - оплатил
+    # до введения тарифов (или подарок/ручная выдача): функции как сейчас, «legacy».
+    tier = Column(TEXT)
     created_at = Column(DATETIME, nullable=False)
     updated_at = Column(DATETIME, nullable=False)
 
@@ -1568,6 +1571,8 @@ class HousingPayment(Base):
     # Який пакет куплено: m1 / m3 / until_found («Поки не знайду житло»).
     # None - старі записи 1-6 місяців до пакетів (рахуються за months).
     package = Column(TEXT)
+    # Тариф оплаты (bot / plus / max) при HOUSING_TIERS=1; None - старые пакеты.
+    tier = Column(TEXT)
 
 
 class SlowSearch(Base):
@@ -1584,6 +1589,33 @@ class SlowSearch(Base):
     # Скільки всього тривав пошук; None - ще йде або впав разом з ботом.
     seconds = Column(INTEGER)
     created_at = Column(DATETIME, nullable=False, index=True)
+
+
+class HousingGuest(Base):
+    """Второй аккаунт подписки тарифа «max» (подписка на двоих, housing_guest).
+
+    Владелец создаёт приглашение (code), второй человек открывает ссылку start=gs<code>.
+    status: invited -> active -> revoked. У владельца одно приглашение за раз."""
+
+    __tablename__ = 'housing_guest'
+
+    id = Column(INTEGER, primary_key=True, autoincrement=True)
+    owner_id = Column(INTEGER, nullable=False, index=True)
+    guest_id = Column(INTEGER, index=True)
+    code = Column(TEXT, nullable=False, unique=True)
+    status = Column(TEXT, nullable=False, default='invited')
+    created_at = Column(DATETIME, nullable=False)
+    accepted_at = Column(DATETIME)
+
+
+class HousingFreeDaily(Base):
+    """Когда бесплатному после конца бесплатной версии в последний раз отправили суточное сообщение
+    «за сутки вышло N квартир» (одно в сутки, housing_free_daily)."""
+
+    __tablename__ = 'housing_free_daily'
+
+    user_id = Column(INTEGER, primary_key=True)
+    last_sent_at = Column(DATETIME, nullable=False)
 
 
 Base.metadata.create_all(engine)
@@ -1653,6 +1685,8 @@ _ensure_column('econsul_state', 'login_id', 'TEXT')
 _ensure_column('econsul_state', 'login_message_id', 'INTEGER')
 _ensure_column('housing_payment', 'provisional_until', 'DATETIME')
 _ensure_column('housing_payment', 'package', 'TEXT')
+_ensure_column('housing_payment', 'tier', 'TEXT')
+_ensure_column('housing_access_user', 'tier', 'TEXT')
 _ensure_column('housing_send_log', 'snapshot', 'TEXT')
 # Етап 1 «Берлін і Бранденбург» (02.11.2026): індекс і регіон квартири, місце фільтра.
 _ensure_column('immoscout_listing', 'plz', 'TEXT')

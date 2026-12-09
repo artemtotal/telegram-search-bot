@@ -23,7 +23,7 @@ import pytz
 
 import i18n
 from database import DBSession, HousingAccessUser, HousingHeldMatch, HousingSendLog
-from user_jobs import housing_packages, sublet
+from user_jobs import housing_packages, housing_tiers, sublet
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,20 @@ def premium_user_ids() -> Set[int]:
         session.close()
     if ADMIN_ID:
         ids.add(ADMIN_ID)
+    ids |= _guest_ids()
     return ids
+
+
+def _guest_ids() -> Set[int]:
+    """Вторые аккаунты подписки тарифа max (HOUSING_TIERS=1): получают квартиры сразу, как платные."""
+    try:
+        from user_jobs import housing_guest_store, housing_tiers
+
+        if housing_tiers.tiers_on() and housing_tiers.feature_enabled(housing_tiers.INVITE):
+            return housing_guest_store.active_guest_ids()
+    except Exception:
+        logger.exception("Could not read the guest accounts")
+    return set()
 
 
 def is_premium(user_id: int) -> bool:
@@ -291,6 +304,9 @@ class DeliveryGate:
         if premium:
             # Тиха ніч - лише для підписки; уранці квартира піде сама.
             return not self._held_for_night(user_id)
+        if housing_tiers.free_over(self.now):
+            # З HOUSING_FREE_END безкоштовної версії немає: квартири не йдуть (і «знято, поки чекали» не пишемо).
+            return False
         first_seen = self._first_seen_at(listing)
         if first_seen is None or self.now - first_seen >= FREE_DELAY:
             return True
