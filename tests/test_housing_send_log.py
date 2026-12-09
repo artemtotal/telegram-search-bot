@@ -82,6 +82,9 @@ class SendLog(unittest.TestCase):
 
     def test_gate_sent_writes_the_line_and_due_resets_the_trace(self):
         gate = housing_tier.DeliveryGate("schoba")
+        # другие тесты кладут id=1 в _GONE_USERS (модульный набор): без этого due() выходит до сброса следа
+        self.addCleanup(setattr, housing_tier, "_GONE_USERS", housing_tier._GONE_USERS)
+        housing_tier._GONE_USERS = set()
         self.bot.send_photo(chat_id=1, photo="https://x/a.jpg")
         with mock.patch.object(housing_tier, "log_sent"), mock.patch.object(housing_tier, "forget_held"), \
                 mock.patch.object(housing_tier.DeliveryGate, "_snapshot", return_value=None), \
