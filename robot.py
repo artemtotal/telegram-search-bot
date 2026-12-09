@@ -26,6 +26,7 @@ from user_handlers import (
     housing_monitor,
     housing_card,
     housing_digest,
+    housing_free_daily,
     housing_leave,
     housing_payment,
     housing_receiver,
@@ -277,6 +278,8 @@ job.run_daily(housing_monitor.daily_filter_summary_job, time=housing_monitor.FIL
 job.run_daily(msg_ai.daily_slow_search_summary_job, time=msg_ai.SLOW_SUMMARY_TIME)
 # A week without a single flat: tell the person why and offer one-tap relaxations.
 job.run_daily(housing_relax.quiet_filters_job, time=housing_relax.QUIET_CHECK_TIME)
+# З 01.01.2027 (HOUSING_TIERS=1): бесплатным квартиры не идут, раз в сутки днём одно сообщение «за добу вийшло N» (N>0).
+job.run_daily(housing_free_daily.daily_job, time=housing_free_daily.SEND_TIME)
 # Admin: every evening re-check the day's sends (implausible numbers, flats that
 # no longer fit the filter they went out under) - a parsing bug shows up the
 # same day instead of weeks later in a survey.

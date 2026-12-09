@@ -22,7 +22,9 @@ MAPPE = "housing_mappe"
 TRACKER = "housing_apply_date"
 SURVEY = "pay_more"
 CARD = "hcard"
-KEYS = (SUPPORT, LETTER, MAPPE, TRACKER, SURVEY)
+MAX_REPLY = "housing_max_reply"
+MAX_SCAM = "housing_max_scam"
+KEYS = (SUPPORT, LETTER, MAPPE, TRACKER, SURVEY, MAX_REPLY, MAX_SCAM)
 
 
 def claim(user_data: Optional[MutableMapping], key: str) -> None:

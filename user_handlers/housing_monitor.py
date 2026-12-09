@@ -21,10 +21,11 @@ import i18n
 from user_handlers import housing_letter
 from user_handlers import housing_tracker
 from user_handlers import housing_mappe
+from user_handlers import housing_max
 from user_handlers import housing_payment
 from user_handlers import housing_leave
 from user_handlers import housing_found, housing_pay_report, housing_pay_survey, housing_referral, housing_winback
-from user_jobs import admin_digest, housing_packages, housing_pay_store
+from user_jobs import admin_digest, housing_packages, housing_pay_store, housing_tiers
 from user_jobs import housing_resume_guard  # noqa: F401  (таблиця housing_filter_pause - при старті)
 from user_jobs import housing_free_hints  # noqa: F401  (таблиця housing_free_hint_state - при старті)
 from database import (
@@ -1807,13 +1808,20 @@ def _menu_keyboard(user_id: Optional[int] = None, lang: str = "uk") -> InlineKey
         premium = housing_tier.is_premium(user_id)
         buttons = [btn("filters", "housing:self_manage"), btn("add", "housing:self_add"),
                    btn("matches", "housing:current_matches")]
-        if housing_tracker.enabled():
+        # Тарифи (HOUSING_TIERS=1): тариф bot без «Мої заявки», листа, папки й сайту; вимкнено - як було.
+        if housing_tracker.enabled() and housing_tracker.tracker_allowed(user_id):
             buttons.append(btn("applications", "hap:list:0"))
-        buttons.append(btn("letters", "housing:letter:menu"))
-        if housing_mappe.ENABLED:
+        if housing_tiers.allowed(user_id, housing_tiers.LETTER):
+            buttons.append(btn("letters", "housing:letter:menu"))
+        if housing_mappe.ENABLED and housing_tiers.allowed(user_id, housing_tiers.MAPPE):
             buttons.append(btn("mappe", "housing:mappe:menu"))
+        if housing_tiers.tiers_on() and housing_max.has_any(user_id):
+            buttons.append(btn("max", "housing:max:menu"))
         # Сайт (етап 10, 02.11.2026): підписникам — усе, безкоштовним — частина.
-        buttons += [btn("notify", "housing:notify_settings"), btn("web", "housing:web"), btn("stats", "housing:stats")]
+        buttons += [btn("notify", "housing:notify_settings")]
+        if housing_tiers.allowed(user_id, housing_tiers.SITE):
+            buttons.append(btn("web", "housing:web"))
+        buttons += [btn("stats", "housing:stats")]
         buttons += housing_found.free_resume_buttons(user_id, lang, premium) or housing_referral.menu_buttons(lang)
         buttons += [b for row in housing_found.menu_rows(user_id, lang, premium) for b in row]
         if is_admin:
@@ -2261,7 +2269,12 @@ def _tier_line(user_id: int, lang: str = "uk") -> str:
             None,
         )
         until = i18n.t("housing.access.until", lang, date=expires_at.strftime("%d.%m.%Y")) if expires_at else ""
+        if housing_tiers.tiers_on():
+            own = housing_tiers.tier_of(user_id)
+            return i18n.t("tier.line.paid", lang, name=i18n.t(housing_tiers.tier_label_key(own), lang), until=until)
         return i18n.t("housing.tier.premium", lang, until=until)
+    if housing_tiers.free_over():
+        return i18n.t("tier.line.free_ended", lang)
     text = i18n.t(
         "housing.tier.free", lang, hours=housing_tier.free_delay_hours(), price=housing_tier.PREMIUM_PRICE_EUR,
     )
@@ -5454,6 +5467,8 @@ def handle_private_text(update: Update, context: CallbackContext) -> bool:
     text = update.message.text.strip()
     if housing_letter.handle_text(update, context):
         return True
+    if housing_max.handle_text(update, context):
+        return True
     if housing_tracker.handle_text(update, context):
         return True
     if housing_mappe.handle_text(update, context):
@@ -6765,6 +6780,8 @@ def _handle_callback(update: Update, context: CallbackContext) -> None:
         housing_letter.handle_callback(update, context)
     elif query.data.startswith("housing:mappe:"):
         housing_mappe.handle_callback(update, context)
+    elif query.data.startswith("housing:max:"):
+        housing_max.handle_callback(update, context)
     elif query.data == "housing:notify_quiet_locked":
         toggle_quiet_hours(update, context, True)
     elif query.data.startswith("housing:notify_quiet:"):

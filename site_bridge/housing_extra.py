@@ -58,9 +58,9 @@ def _mappe():
 
 
 def _premium(user_id: int) -> bool:
-    from user_jobs import housing_tier
+    from user_jobs import housing_tiers
 
-    return bool(housing_tier.is_premium(int(user_id)))
+    return bool(housing_tiers.can(int(user_id), housing_tiers.MAPPE))
 
 
 def _need_access(user_id: int, lang: str) -> None:

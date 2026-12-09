@@ -58,9 +58,9 @@ def _hl():
 
 
 def _premium(user_id: int) -> bool:
-    from user_jobs import housing_tier
+    from user_jobs import housing_letter_store
 
-    return bool(housing_tier.is_premium(int(user_id)))
+    return bool(housing_letter_store._is_premium(int(user_id)))
 
 
 def _locked_text(lang: str) -> str:

@@ -27,7 +27,7 @@ from telegram.ext import CallbackContext
 
 import i18n
 from user_handlers import housing_letter
-from user_jobs import housing_letter_store, housing_mappe_pdf, housing_mappe_store as store, housing_tier
+from user_jobs import housing_letter_store, housing_mappe_pdf, housing_mappe_store as store, housing_tier, housing_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -493,9 +493,14 @@ def _send_menu(bot, user_id: int) -> None:
     bot.send_message(chat_id=user_id, parse_mode="HTML", text=text, reply_markup=_menu_keyboard(lang, bool(answers)))
 
 
+def _has_mappe(user_id: int) -> bool:
+    """Папка заявителя: подписка (как раньше); при тарифах - max и «оплатил до тарифов» (housing_tiers.can)."""
+    return bool(housing_tiers.can(int(user_id), housing_tiers.MAPPE))
+
+
 def show_menu(update: Update, context: CallbackContext) -> None:
     user_id = int(update.effective_user.id)
-    if not housing_tier.is_premium(user_id):
+    if not _has_mappe(user_id):
         _send_locked(context.bot, user_id)
         return
     _send_menu(context.bot, user_id)
@@ -511,7 +516,7 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
     if not ENABLED:
         query.answer(_t("off", lang), show_alert=True)
         return
-    if not housing_tier.is_premium(user_id):
+    if not _has_mappe(user_id):
         if action == "menu":
             query.answer()
             _send_locked(context.bot, user_id)
