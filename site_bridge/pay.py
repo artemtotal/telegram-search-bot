@@ -143,6 +143,17 @@ def _tiers(lang, rate):
     return items
 
 
+def _compare(lang):
+    """Блок сравнения цен с другими площадками (user_jobs/housing_compare.py); None, если подтверждённых цен нет или выключено."""
+    try:
+        from user_jobs import housing_compare
+
+        return housing_compare.lines(lang)
+    except Exception:
+        logger.exception("pay.info: compare block failed")
+        return None
+
+
 def _my_tier(user_id, lang):
     """Тариф человека для страницы оплаты: код, название, конец первой части и следующий тариф при переходе."""
     from user_jobs import housing_tiers as ht
@@ -244,6 +255,7 @@ def info(user_id, lang, params):
         "rate": hp._format_rate(rate),
         "packages": [] if _tiers_on() else (_packages(lang, rate) if enabled and found_until is None else []),
         "tiers": _tiers(lang, rate) if (enabled and _tiers_on()) else [],
+        "compare": _compare(lang) if (enabled and _tiers_on()) else None,
         "last": None,
         "open": None,
         "cash_url": _cash_url(),

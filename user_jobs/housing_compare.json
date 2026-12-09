@@ -1,0 +1,12 @@
+{
+ "_comment": "Цены платного доступа для ищущих жильё на других площадках. ТОЛЬКО подтверждённые на официальной странице цен; нет цены - null (строка не показывается). Обновлять: скопировать в config/housing_compare.json (том бота) и поправить, код не нужен. eur_month: цена за месяц при оплате на 1/3/12 месяцев.",
+ "checked": "09.12.2026",
+ "portals": [
+  {"key": "immoscout", "name": "ImmoScout24 MieterPlus (Suchen+)", "url": "https://www.immobilienscout24.de/suchende/suchenplus-mitgliedschaft-mieten.html",
+   "eur_month": {"1": null, "3": null, "12": null},
+   "note": "Проверено 09.12.2026: публичные страницы тарифа цен не показывают, цена только в оформлении заказа."},
+  {"key": "immowelt", "name": "Immowelt", "url": "https://www.immowelt.de/hilfekontakt/suchender",
+   "eur_month": {"1": null, "3": null, "12": null},
+   "note": "Проверено 09.12.2026: платного доступа для ищущих жильё не найдено (аккаунт и поисковые подписки бесплатные)."}
+ ]
+}

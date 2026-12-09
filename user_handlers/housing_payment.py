@@ -579,7 +579,9 @@ def tiers_text(user_id: int, lang: str) -> str:
     own = housing_tiers.tier_of(user_id)
     if expiry and own:
         current = "\n" + i18n.t("tier.pick.current", lang, name=_tier_name(own, lang), date=expiry.strftime("%d.%m.%Y")) + "\n"
-    return i18n.t("tier.pick.title", lang) + "\n\n" + "\n\n".join(cards) + "\n" + current
+    from user_jobs import housing_compare
+
+    return i18n.t("tier.pick.title", lang) + "\n\n" + "\n\n".join(cards) + "\n" + current + housing_compare.text(lang)
 
 
 def _tiers_keyboard(lang: str) -> InlineKeyboardMarkup:
@@ -665,6 +667,18 @@ def _pick_tier_term(update: Update, context: CallbackContext, tier: str, raw_mon
             [InlineKeyboardButton(i18n.t("housing.pay.btn.cancel", lang), callback_data="housing:pay:cancel")],
         ]),
     )
+
+
+def _offer_guest(bot, user_id: int, payment) -> None:
+    """Оплатил тариф max: сразу же ссылка для второго человека (подписка на двоих), с пояснением, что получит друг."""
+    if payment.tier != housing_tiers.MAX or not housing_tiers.feature_enabled(housing_tiers.INVITE):
+        return
+    try:
+        from user_handlers import housing_max
+
+        housing_max.show_guest(bot, int(user_id))
+    except Exception:
+        logger.exception("Could not offer the second account to %s", user_id)
 
 
 def _cancel(update: Update, context: CallbackContext) -> None:
@@ -876,6 +890,7 @@ def _decide(update: Update, context: CallbackContext, approve: bool) -> None:
         query.answer("✅ Підписку ввімкнено")
         outcome = f"{base}\n\n<b>✅ Дозволено до {expires_at.strftime('%d.%m.%Y')}</b>"
         housing_monitor._notify_user_access_granted(context.bot, target_id, expires_at)
+        _offer_guest(context.bot, target_id, payment)
         if payment.package == housing_packages.UNTIL_FOUND:
             _tell_until_found(context.bot, target_id, expires_at)
         # «Приведи друга»: перша оплата друга - місяць запрошувачу (рядок адміну - у картку).

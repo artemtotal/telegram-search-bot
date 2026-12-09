@@ -296,8 +296,10 @@ class GuestTest(Base_):
         # guest: как plus, без функций max и без приглашения третьего
         self.assertTrue(housing_tiers.can(GUEST, housing_tiers.LETTER))
         self.assertFalse(housing_tiers.can(GUEST, housing_tiers.INVITE))
-        self.assertFalse(housing_tiers.can(GUEST, housing_tiers.SCAM))
-        self.assertEqual(housing_tiers.search_limit(GUEST), 3)
+        self.assertTrue(housing_tiers.can(GUEST, housing_tiers.SCAM))        # тот же max: перевод, проверка, папка
+        self.assertTrue(housing_tiers.can(GUEST, housing_tiers.REPLY))
+        self.assertTrue(housing_tiers.can(GUEST, housing_tiers.MAPPE))
+        self.assertIsNone(housing_tiers.search_limit(GUEST))
 
     def test_guest_is_cut_off_when_the_owner_subscription_ends(self):
         self.tiers_env()

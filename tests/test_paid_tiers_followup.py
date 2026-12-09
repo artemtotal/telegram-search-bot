@@ -263,6 +263,36 @@ class UntilFoundUpgradeTest(Base_):
         self.assertEqual(row.tier_next, "bot")
         self.assertEqual(housing_tiers.tier_of(OLD), housing_tiers.LEGACY)
 
+    def sent_texts(self):
+        return [c.kwargs.get("text", "") for c in self.context.bot.send_message.call_args_list]
+
+    def test_max_payment_hands_the_owner_the_friend_link_right_away(self):
+        from user_handlers import housing_max
+        with mock.patch.object(housing_max, "_invite_link", return_value="https://t.me/bot?start=gsAAA"):
+            self.buy("max", 1)
+        texts = [t for t in self.sent_texts() if "gsAAA" in t]
+        self.assertEqual(len(texts), 1)
+        self.assertIsNotNone(housing_guest_store.current_for_owner(OLD))
+
+    def test_other_tiers_do_not_get_the_friend_link(self):
+        from user_handlers import housing_max
+        with mock.patch.object(housing_max, "_invite_link", return_value="https://t.me/bot?start=gsAAA"):
+            self.buy("plus", 1)
+        self.assertFalse([t for t in self.sent_texts() if "gsAAA" in t])
+
+    def test_the_friend_gets_the_same_max_until_the_owner_term_ends(self):
+        self.buy("max", 1)
+        invite = housing_guest_store.create_invite(OLD)
+        self.assertEqual(housing_guest_store.accept(invite.code, GUEST), "ok")
+        for feature in (housing_tiers.LETTER, housing_tiers.MAPPE, housing_tiers.REPLY, housing_tiers.SCAM, housing_tiers.SITE):
+            self.assertTrue(housing_tiers.can(GUEST, feature), feature)
+        self.assertFalse(housing_tiers.can(GUEST, housing_tiers.INVITE))      # третьего пригласить нельзя
+        self.assertIsNone(housing_tiers.search_limit(GUEST))
+        for lang in ("uk", "ru", "de"):
+            text = i18n._TRANSLATIONS[lang]["tier.guest.invite"]
+            self.assertIn("Max", text)
+            self.assertIn("{link}", text)
+
     def test_same_tier_renewal_changes_nothing_but_the_term(self):
         self.access(MAXU, "max")
         before = self.row(MAXU).expires_at
@@ -415,6 +445,94 @@ class SiteBridgeTest(Base_):
             data = self.info(PLUSU)
         self.assertEqual(data["tiers"], [])
         self.assertNotIn("tier", data)
+
+
+class CompareBlockTest(Base_):
+    """Блок «сколько стоит у других»: только подтверждённые цены, иначе блока нет."""
+
+    def setUp(self):
+        super().setUp()
+        self.tiers_env()
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+
+    def data(self, **kw):
+        import json
+        body = {"checked": "09.12.2026", "portals": [
+            {"name": "Portal A", "eur_month": {"1": 30, "3": 25.5, "12": 20}},
+            {"name": "Portal B", "eur_month": {"1": None, "3": None, "12": None}}]}
+        body.update(kw)
+        path = os.path.join(self.dir, "c.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        patcher = mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE_FILE": path})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def block(self, lang="ru"):
+        from user_jobs import housing_compare
+        return housing_compare.lines(lang)
+
+    def test_the_shipped_data_has_no_confirmed_price_so_there_is_no_block(self):
+        from user_jobs import housing_compare
+        self.assertIsNone(housing_compare.lines("ru"))
+        self.assertEqual(housing_compare.text("ru"), "")
+        self.assertNotIn("Сколько это стоит у других", housing_payment.tiers_text(FREE, "ru"))
+        self.assertIsNone(self.info_compare())
+
+    def info_compare(self):
+        from site_bridge import pay
+        with mock.patch.object(housing_payment, "enabled", return_value=True),                 mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0),                 mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
+            return pay.info(FREE, "ru", {})["compare"]
+
+    def test_a_confirmed_price_gives_the_lines_the_date_and_the_real_number_of_portals(self):
+        self.data()
+        b = self.block()
+        self.assertEqual(b["lines"][0], "Portal A: от 20 € в месяц (только одна площадка)")
+        self.assertEqual(len(b["lines"]), 2)                                  # Portal B без цены не показан
+        from user_handlers import housing_monitor
+        self.assertEqual(b["lines"][1], "Наш бот: от 5 € в месяц, %d площадок сразу" % len(housing_monitor.AVAILABLE_SOURCE_KEYS))
+        self.assertEqual(b["note"], "цены площадок на 09.12.2026")
+        self.assertIn("Portal A", housing_payment.tiers_text(FREE, "ru"))
+        self.assertEqual(self.info_compare()["note"], "цены площадок на 09.12.2026")
+
+    def test_all_languages(self):
+        self.data()
+        self.assertIn("ab 20 €", self.block("de")["lines"][0])
+        self.assertIn("від 20 €", self.block("uk")["lines"][0])
+        self.assertIn("Portale gleichzeitig", self.block("de")["lines"][1])
+
+    def test_no_date_no_price_or_a_junk_price_means_no_block(self):
+        self.data(checked="")
+        self.assertIsNone(self.block())
+        for bad in (None, 0, -5, True, "20", []):
+            self.data(portals=[{"name": "P", "eur_month": {"1": bad}}])
+            self.assertIsNone(self.block(), bad)
+
+    def test_the_switch_and_a_broken_file(self):
+        self.data()
+        with mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE": "0"}):
+            self.assertIsNone(self.block())
+            self.assertEqual(housing_compare_text(), "")
+        with open(os.path.join(self.dir, "c.json"), "w") as fh:
+            fh.write("{not json")
+        self.assertIsNone(self.block())       # битый файл: падаем на упакованный, в нём цен нет
+
+    def test_tiers_off_the_site_gets_no_compare_key_value(self):
+        self.data()
+        with mock.patch.dict(os.environ, {"HOUSING_TIERS": "0"}):
+            self.assertIsNone(self.info_compare())
+
+    def test_the_site_cash_note_is_in_the_requested_language(self):
+        from site_bridge import pay
+        for lang, word in (("ru", "Нет украинской карты"), ("de", "Keine ukrainische Karte"), ("uk", "Немає української карти")):
+            with mock.patch.object(housing_payment, "enabled", return_value=True),                     mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0),                     mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
+                self.assertIn(word, pay.info(FREE, lang, {})["cash_note"])
+
+
+def housing_compare_text():
+    from user_jobs import housing_compare
+    return housing_compare.text("ru")
 
 
 from user_handlers import housing_max       # noqa: E402  (нужен только последнему тесту)

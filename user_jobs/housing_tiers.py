@@ -12,7 +12,7 @@
                        на признаки мошенничества (scam), поисков без ограничения.
     legacy             оплатили до тарифов (поле tier пустое): срок до конца, все функции, что были
                        (plus + папка заявителя), поисков без ограничения. Про max им не обещаем.
-    guest              второй аккаунт подписки «max»: как plus, пригласить третьего нельзя.
+    guest              второй аккаунт подписки «max»: всё, что в max, до конца срока владельца; пригласить третьего нельзя.
 
 Переменные окружения (умолчание):
     HOUSING_TIERS=0                       включает тарифы
@@ -59,10 +59,10 @@ FEATURES: Dict[str, FrozenSet[str]] = {
     PLUS: _PLUS_FEATURES,
     MAX: _PLUS_FEATURES | _MAX_ONLY,
     LEGACY: _PLUS_FEATURES | {MAPPE},
-    GUEST: _PLUS_FEATURES,
+    GUEST: _PLUS_FEATURES | {MAPPE, REPLY, SCAM},      # второй аккаунт max: всё, кроме приглашения третьего
 }
 # Поисков на тариф (None - без ограничения). Бесплатный (до конца бесплатной версии): один.
-SEARCH_LIMIT: Dict[str, Optional[int]] = {BOT: 1, PLUS: 3, MAX: None, LEGACY: None, GUEST: 3}
+SEARCH_LIMIT: Dict[str, Optional[int]] = {BOT: 1, PLUS: 3, MAX: None, LEGACY: None, GUEST: None}
 FREE_SEARCH_LIMIT = 1
 # Выключатели функций max: переменная окружения -> функция.
 _SWITCHES = {
