@@ -142,6 +142,20 @@ def _tiers(lang, rate):
     return items
 
 
+def _my_tier(user_id, lang):
+    """Тариф человека для страницы оплаты: код, название, конец первой части и следующий тариф при переходе."""
+    from user_jobs import housing_tiers as ht
+
+    tier, nxt, switch = ht.tier_state(user_id)
+    current = ht.tier_of(user_id)
+    return {
+        "tier": current,
+        "tier_name": _t(ht.tier_label_key(current), lang) if current else None,
+        "tier_next": nxt, "tier_next_name": _t(ht.tier_label_key(nxt), lang) if nxt else None,
+        "tier_switch": _date(switch) if nxt else None,
+    }
+
+
 def _price_month():
     from user_jobs import housing_tier
 
@@ -220,7 +234,7 @@ def info(user_id, lang, params):
     enabled = bool(hp.enabled())
     rate = hp.eur_uah_rate()
     expiry = hp._current_expiry(user_id)
-    found_until = hp.until_found_expiry(user_id)
+    found_until = None if _tiers_on() else hp.until_found_expiry(user_id)     # с тарифами «пока не найду» не блокирует покупку
     out = {
         "enabled": enabled,
         "premium": bool(housing_tier.is_premium(user_id)),
@@ -236,6 +250,8 @@ def info(user_id, lang, params):
         "max_mb": MAX_FILE // (1024 * 1024),
         "types": ["image/jpeg", "image/png", "application/pdf"],
     }
+    if _tiers_on():
+        out.update(_my_tier(user_id, lang))
     if found_until is not None:
         out["until_found_text"] = _t("paysite.until_found", lang, date=found_until.strftime("%d.%m.%Y"))
     last = _last_payment(user_id)

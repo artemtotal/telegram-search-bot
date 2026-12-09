@@ -16,9 +16,9 @@ from user_jobs import (
 )
 
 try:
-    from test_paid_tiers import ADMIN, Base_, FREE, MAXU, OLD, PLAIN, GUEST, _user
+    from test_paid_tiers import ADMIN, BOTU, Base_, FREE, GUEST, MAXU, OLD, PLAIN, PLUSU, _user
 except ImportError:  # запуск как tests.test_paid_tiers_followup
-    from tests.test_paid_tiers import ADMIN, Base_, FREE, MAXU, OLD, PLAIN, GUEST, _user
+    from tests.test_paid_tiers import ADMIN, BOTU, Base_, FREE, GUEST, MAXU, OLD, PLAIN, PLUSU, _user
 
 PAST = {"HOUSING_FREE_END": "2020-01-01"}      # бесплатная версия «уже кончилась»
 FUTURE = {"HOUSING_FREE_END": "2099-01-01"}
@@ -338,6 +338,73 @@ class RevokeInviteTest(Base_):
             guest_buttons = [b.callback_data for row in sent[-1].inline_keyboard for b in row]
         self.assertIn("housing:max:grevoke", invite_buttons)
         self.assertIn("housing:max:grevoke", guest_buttons)
+
+
+class SiteBridgeTest(Base_):
+    MODULES = Base_.MODULES
+
+    def setUp(self):
+        super().setUp()
+        self.tiers_env()
+        self.access(OLD, None)
+        self.access(MAXU, "max")
+        self.access(BOTU, "bot")
+        self.access(PLUSU, "plus")
+        import site_bridge
+        self.bridge = site_bridge
+
+    def test_the_plan_tells_whether_the_site_is_open(self):
+        from site_bridge import housing
+        with mock.patch.dict(os.environ, FUTURE):
+            self.assertTrue(housing.plan(FREE, "uk", {})["site_open"])        # бесплатному до даты открыт
+            self.assertFalse(housing.plan(BOTU, "uk", {})["site_open"])       # тариф bot: без сайта
+        with mock.patch.dict(os.environ, PAST):
+            self.assertFalse(housing.plan(FREE, "uk", {})["site_open"])       # бесплатному после даты закрыт
+            self.assertTrue(housing.plan(PLUSU, "uk", {})["site_open"])
+            self.assertTrue(housing.plan(OLD, "uk", {})["site_open"])
+            self.assertTrue(housing.plan(MAXU, "uk", {})["site_open"])
+
+    def test_the_tier_lock_is_marked_for_the_site(self):
+        with mock.patch.dict(os.environ, PAST):
+            with self.assertRaises(self.bridge.Paywall) as cm:
+                self.bridge._tier_gate("housing", "feed", FREE, "uk")
+        self.assertEqual(cm.exception.extra, {"feature": "site", "tier": True})
+        self.assertIn("Plus", cm.exception.message)
+
+    def test_old_locks_are_not_marked(self):
+        self.assertNotIn("tier", self.bridge.Paywall("letter", "x").extra)
+
+    def info(self, uid):
+        from site_bridge import pay
+        with mock.patch.object(housing_payment, "enabled", return_value=True),                 mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0),                 mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
+            return pay.info(uid, "ru", {})
+
+    def test_pay_info_has_tiers_and_the_current_tier(self):
+        data = self.info(PLUSU)
+        self.assertEqual([t["code"] for t in data["tiers"]], ["bot", "plus", "max"])
+        self.assertEqual((data["tier"], data["tier_name"], data["packages"]), ("plus", "Plus", []))
+        self.assertIsNone(data["tier_next"])
+
+    def test_until_found_holder_is_not_blocked_from_buying_a_tier(self):
+        with mock.patch.object(housing_payment, "until_found_expiry", return_value=datetime.utcnow() + timedelta(days=200)):
+            data = self.info(OLD)
+        self.assertIsNone(data["until_found"])
+        self.assertNotIn("until_found_text", data)
+        self.assertEqual(len(data["tiers"]), 3)
+        self.assertEqual(data["tier"], "legacy")
+
+    def test_pay_info_shows_the_planned_switch(self):
+        before = housing_tiers.tier_state(OLD)
+        housing_tiers.apply_purchase(OLD, "max", 1, before, datetime.utcnow() + timedelta(days=30), add_months)
+        data = self.info(OLD)
+        self.assertEqual((data["tier"], data["tier_next"]), ("max", "legacy"))
+        self.assertTrue(data["tier_switch"])
+
+    def test_tiers_off_pay_info_is_as_before(self):
+        with mock.patch.dict(os.environ, {"HOUSING_TIERS": "0"}):
+            data = self.info(PLUSU)
+        self.assertEqual(data["tiers"], [])
+        self.assertNotIn("tier", data)
 
 
 from user_handlers import housing_max       # noqa: E402  (нужен только последнему тесту)

@@ -66,8 +66,8 @@ class Paywall(Refuse):
     """Функция закрыта подпиской (28.11.2026): ответ единый для всех операций моста, `{ok:false, error:"paywall", feature:"<ключ>"}`.
     Ключ из `paywall.features` (docs/paywall-contract.md); сайт на такую ошибку показывает лист замка."""
 
-    def __init__(self, feature: str, message: str = ""):
-        super().__init__("paywall", message, feature=feature)
+    def __init__(self, feature: str, message: str = "", **extra):
+        super().__init__("paywall", message, feature=feature, **extra)
 
 
 def op(domain: str, name: str, need_user: bool = True, max_body: int = DEFAULT_MAX_BODY) -> Callable:
@@ -233,7 +233,7 @@ def _tier_gate(domain: str, op_name: str, user_id: int, lang: str) -> None:
     except Exception:
         logger.exception("site_bridge: tier gate failed for %s.%s", domain, op_name)
         return
-    raise Paywall(feature, message)
+    raise Paywall(feature, message, tier=True)       # tier: замок тарифа, сайт показывает «это входит в тариф»
 
 
 def _bot_lang(user_id: int) -> str:

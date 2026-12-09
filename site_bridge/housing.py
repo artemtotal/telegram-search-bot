@@ -293,6 +293,8 @@ def plan(user_id, lang, params):
                       if ht.can(user_id, f))
     return {
         "tiers": True, "tier": tier, "features": features, "search_limit": ht.search_limit(user_id),
+        # открыт ли сайт жилья человеку: платным с plus, бесплатному до даты как сейчас
+        "site_open": bool(ht.allowed(user_id, ht.SITE)),
         "free_over": ht.free_over(), "free_end": ht.free_end_utc().strftime("%Y-%m-%dT%H:%M:%SZ") if ht.free_end_utc() else None,
     }
 

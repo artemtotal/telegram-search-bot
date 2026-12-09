@@ -96,6 +96,19 @@ services:
       # кнопка підписки знову просто шле запит адміну.
       - HOUSING_PAY_CARD=${HOUSING_PAY_CARD:-}
       - HOUSING_PAY_CARD_HOLDER=${HOUSING_PAY_CARD_HOLDER:-}
+      # Платные тарифы с 01.01.2027 (user_jobs/housing_tiers.py). HOUSING_TIERS=0 - всё как раньше.
+      # Переменные из .env попадают в контейнер только если перечислены здесь.
+      - HOUSING_TIERS=${HOUSING_TIERS:-0}
+      - HOUSING_FREE_END=${HOUSING_FREE_END:-2027-01-01}
+      - HOUSING_FREE_END_HINT=${HOUSING_FREE_END_HINT:-1}
+      - HOUSING_TIER_PRICE_BOT=${HOUSING_TIER_PRICE_BOT:-}
+      - HOUSING_TIER_PRICE_PLUS=${HOUSING_TIER_PRICE_PLUS:-}
+      - HOUSING_TIER_PRICE_MAX=${HOUSING_TIER_PRICE_MAX:-}
+      - HOUSING_TIER_DISCOUNTS=${HOUSING_TIER_DISCOUNTS:-}
+      - HOUSING_MAX_GUEST=${HOUSING_MAX_GUEST:-1}
+      - HOUSING_MAX_MAPPE=${HOUSING_MAX_MAPPE:-1}
+      - HOUSING_MAX_REPLY=${HOUSING_MAX_REPLY:-1}
+      - HOUSING_MAX_SCAM=${HOUSING_MAX_SCAM:-1}
       - CHECK_WOHNUNG_BASE_URL=http://host.docker.internal:18765
       - PROPOTSDAM_CHECK_ENABLED=${PROPOTSDAM_CHECK_ENABLED:-0}
       - PROPOTSDAM_RECEIVER_URL=http://host.docker.internal:18766
