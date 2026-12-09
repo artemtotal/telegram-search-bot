@@ -2,7 +2,7 @@
 
 Данные: user_jobs/housing_compare.json (или config/housing_compare.json в томе бота, или файл из HOUSING_TIER_COMPARE_FILE).
 У каждой площадки есть источник, дата проверки и надёжность. Цены только настоящие: нет цены или она не число - площадки нет;
-дата проверки старше 120 дней (HOUSING_TIER_COMPARE_MAX_AGE_DAYS) - площадка скрывается сама; нет площадок - блока нет совсем.
+дата проверки не скрывает площадку (она только выводится в сноске); нет площадок с ценами - блока нет совсем.
 Выключатель HOUSING_TIER_COMPARE (по умолчанию 1; 0 - блока нет). Числа в немецком формате (запятая). Наши цены считаются из
 настроек тарифов (housing_tiers), не зашиты.
 """
@@ -17,7 +17,6 @@ import i18n
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKED = os.path.join(HERE, "housing_compare.json")
 VOLUME = os.path.join(os.path.dirname(HERE), "config", "housing_compare.json")
-MAX_AGE_DAYS = 120
 SHOWN_TERMS = (1, 3, 6, 12)
 
 
@@ -40,13 +39,6 @@ def load() -> Dict:
 
 def enabled() -> bool:
     return (os.getenv("HOUSING_TIER_COMPARE", "1") or "1").strip() != "0"
-
-
-def max_age_days() -> int:
-    try:
-        return max(1, int(os.getenv("HOUSING_TIER_COMPARE_MAX_AGE_DAYS", "") or MAX_AGE_DAYS))
-    except ValueError:
-        return MAX_AGE_DAYS
 
 
 def fmt(value: float) -> str:
@@ -74,14 +66,14 @@ def portal_count() -> int:
 
 
 def fresh_portals(now: Optional[datetime] = None) -> List[Dict]:
-    """Площадки с подтверждёнными ценами по всем показываемым срокам и свежей датой проверки."""
+    """Площадки с подтверждёнными ценами по всем показываемым срокам и датой проверки (старая дата не скрывает)."""
     now = now or datetime.utcnow()
     result = []
     for portal in load().get("portals") or []:
         if not isinstance(portal, dict) or not portal.get("name"):
             continue
         checked = _checked(portal.get("checked"))
-        if checked is None or (now - checked).days > max_age_days():
+        if checked is None:      # дата нужна для сноски; без неё строки нет
             continue
         prices = portal.get("eur_month") or {}
         shown = [m for m in (portal.get("show") or []) if m in SHOWN_TERMS]
@@ -133,8 +125,10 @@ def lines(lang: str, now: Optional[datetime] = None) -> Optional[Dict]:
     return {"title": i18n.t("tier.compare.title", lang), "lines": rows, "note": _note(portals, lang)}
 
 
-def text(lang: str, now: Optional[datetime] = None) -> str:
+def text(lang: str, now: Optional[datetime] = None, lead: bool = False) -> str:
+    """HTML-блок для сообщения бота. lead=True: блок в начале сообщения (после него пустая строка), иначе в конце (перед ним пустая строка)."""
     block = lines(lang, now)
     if not block:
         return ""
-    return "\n\n<b>%s</b>\n%s\n<i>%s</i>" % (block["title"], "\n".join("▫️ " + line for line in block["lines"]), block["note"])
+    body = "<b>%s</b>\n%s\n<i>%s</i>" % (block["title"], "\n".join("▫️ " + line for line in block["lines"]), block["note"])
+    return body + "\n\n" if lead else "\n\n" + body

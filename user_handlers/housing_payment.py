@@ -581,7 +581,7 @@ def tiers_text(user_id: int, lang: str) -> str:
         current = "\n" + i18n.t("tier.pick.current", lang, name=_tier_name(own, lang), date=expiry.strftime("%d.%m.%Y")) + "\n"
     from user_jobs import housing_compare
 
-    return i18n.t("tier.pick.title", lang) + "\n\n" + "\n\n".join(cards) + "\n" + current + housing_compare.text(lang)
+    return (housing_compare.text(lang, lead=True) + i18n.t("tier.pick.title", lang) + "\n\n" + "\n\n".join(cards) + "\n" + current)
 
 
 def _tiers_keyboard(lang: str) -> InlineKeyboardMarkup:

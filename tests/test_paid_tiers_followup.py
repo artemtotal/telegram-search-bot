@@ -453,7 +453,7 @@ class CompareBlockTest(Base_):
 
     def setUp(self):
         super().setUp()
-        self.tiers_env(HOUSING_TIER_COMPARE_MAX_AGE_DAYS="100000")      # тесты не зависят от сегодняшней даты (правило 120 дней проверяется с now)
+        self.tiers_env()
         import tempfile
         self.dir = tempfile.mkdtemp()
 
@@ -517,18 +517,30 @@ class CompareBlockTest(Base_):
         self.assertIn("Dezember 2026", self.block("de")["note"])
         self.assertIn("грудень 2026 року", self.block("uk")["note"])
 
-    def test_a_portal_older_than_120_days_hides_itself_and_the_block_goes_with_the_last_one(self):
-        with mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE_MAX_AGE_DAYS": "120"}):
-            self.assertIsNotNone(self.block(now=datetime(2027, 4, 8)))    # 120 дней после 09.12.2026 ещё можно
-            self.assertIsNone(self.block(now=datetime(2027, 4, 9)))       # 121 день: скрыто
-        self.data(portals=[
-            {"name": "Old Plus", "eur_month": {"12": 10}, "show": [12], "source_kind": "official", "checked": "01.06.2026"},
-            {"name": "New Plus", "eur_month": {"12": 11}, "show": [12], "source_kind": "official", "checked": "09.12.2026"}])
-        os.environ["HOUSING_TIER_COMPARE_MAX_AGE_DAYS"] = "120"
-        self.addCleanup(os.environ.pop, "HOUSING_TIER_COMPARE_MAX_AGE_DAYS", None)
-        names = [l for l in self.block()["lines"] if "Plus" in l]
-        self.assertEqual(len(names), 1)
-        self.assertIn("New Plus", names[0])
+    def test_an_old_check_date_does_not_hide_anything_and_stays_in_the_footnote(self):
+        for now in (datetime(2027, 4, 9), datetime(2030, 1, 1)):
+            b = self.block(now=now)
+            self.assertIsNotNone(b)
+            self.assertEqual(len(b["lines"]), 3)
+            self.assertIn("декабрь 2026 года", b["note"])
+        self.data(portals=[{"name": "Old Plus", "eur_month": {"12": 10}, "show": [12], "source_kind": "official", "checked": "01.06.2024"}])
+        b = self.block()
+        self.assertIn("Old Plus", b["lines"][0])
+        self.assertIn("июнь 2024 года", b["note"])
+
+    def test_the_comparison_is_the_first_thing_in_the_tier_message_and_the_message_fits_telegram(self):
+        for lang in ("uk", "ru", "de"):
+            text = housing_payment.tiers_text(PLAIN, lang)
+            title = i18n._TRANSLATIONS[lang]["tier.compare.title"]
+            self.assertTrue(text.startswith("<b>%s</b>" % title), lang)
+            self.assertLess(text.index(title), text.index(i18n._TRANSLATIONS[lang]["tier.pick.title"][:12].replace("💳 <b>", "")), lang)
+            self.assertLess(text.index("Suchen+"), text.index("Plus"), lang)
+            self.assertLess(len(text), 4096, lang)           # лимит сообщения Telegram
+            self.assertLess(len(text), 3000, lang)           # с запасом
+        # с текущим тарифом (строка «сейчас у вас…») тоже влезает
+        self.access(PLUSU, "plus")
+        for lang in ("uk", "ru", "de"):
+            self.assertLess(len(housing_payment.tiers_text(PLUSU, lang)), 4096, lang)
 
     def test_a_missing_bad_or_junk_price_or_date_drops_the_portal(self):
         for bad in (None, 0, -5, True, "20", []):
