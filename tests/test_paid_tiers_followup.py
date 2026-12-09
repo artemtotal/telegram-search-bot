@@ -385,6 +385,16 @@ class SiteBridgeTest(Base_):
         self.assertEqual((data["tier"], data["tier_name"], data["packages"]), ("plus", "Plus", []))
         self.assertIsNone(data["tier_next"])
 
+    def test_every_tier_card_carries_its_feature_lines_and_the_plan_has_prices(self):
+        from site_bridge import housing, pay
+        cards = {t["code"]: t for t in pay._tiers("ru", 50.0)}
+        self.assertEqual((len(cards["bot"]["features"]), len(cards["plus"]["features"]), len(cards["max"]["features"])), (4, 6, 6))
+        self.assertFalse(any(line.startswith("▫") for line in cards["plus"]["features"]))
+        plan = housing.plan(BOTU, "ru", {})
+        self.assertEqual(plan["prices"], {"bot": 5, "plus": 10, "max": 15})
+        self.assertEqual(plan["tier_name"], "Bot")
+        self.assertIsNone(housing.plan(FREE, "ru", {})["tier_name"])
+
     def test_until_found_holder_is_not_blocked_from_buying_a_tier(self):
         with mock.patch.object(housing_payment, "until_found_expiry", return_value=datetime.utcnow() + timedelta(days=200)):
             data = self.info(OLD)

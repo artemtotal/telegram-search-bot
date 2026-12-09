@@ -137,8 +137,9 @@ def _tiers(lang, rate):
                 "months": months, "eur": ht.amount_eur(tier, months), "uah": ht.amount_uah(tier, months, rate),
                 "save": ht.saving_eur(tier, months), "discount": ht.discounts()[months],
             })
+        features = [line.split(" ", 1)[-1] for line in _hp()._tier_features(tier, lang).splitlines() if line.strip()]
         items.append({"code": tier, "name": _t(ht.tier_label_key(tier), lang), "eur_month": ht.tier_price(tier),
-                      "popular": tier == ht.PLUS, "terms": terms})
+                      "popular": tier == ht.PLUS, "features": features, "terms": terms})
     return items
 
 

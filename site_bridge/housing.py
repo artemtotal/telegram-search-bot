@@ -295,6 +295,8 @@ def plan(user_id, lang, params):
         "tiers": True, "tier": tier, "features": features, "search_limit": ht.search_limit(user_id),
         # открыт ли сайт жилья человеку: платным с plus, бесплатному до даты как сейчас
         "site_open": bool(ht.allowed(user_id, ht.SITE)),
+        "tier_name": _t(ht.tier_label_key(tier), lang) if tier else None,
+        "prices": {code: ht.tier_price(code) for code in ht.TIER_CODES},
         "free_over": ht.free_over(), "free_end": ht.free_end_utc().strftime("%Y-%m-%dT%H:%M:%SZ") if ht.free_end_utc() else None,
     }
 
