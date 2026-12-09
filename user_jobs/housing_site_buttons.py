@@ -48,11 +48,13 @@ def listing_keyboard(user_id: int, source: str, listing_key: str, detail_url: st
         ref = housing_letter_store.ref_for(source, str(listing_key))
         if ref is None:
             return None
+        from user_jobs import housing_tiers
+        site_ok = housing_tiers.allowed(int(user_id), housing_tiers.SITE)      # тариф bot: без сайта
         app = masters_hint.app_url(f"go_housing_listing_{int(ref)}")
-        if not app:
+        if not app and site_ok:
             return None
         lang = i18n.get_lang(int(user_id))
-        rows = [[_button(i18n.t("site.btn.app", lang), app)]]
+        rows = [[_button(i18n.t("site.btn.app", lang), app)]] if site_ok else []
         shown = _safe_url(housing_links.link_for(int(user_id), source, str(listing_key), _safe_url(detail_url)))
         if shown:
             rows.append([_button(i18n.t("site.btn.source", lang), shown)])

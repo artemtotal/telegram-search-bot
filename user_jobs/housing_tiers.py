@@ -230,6 +230,18 @@ def can(user_id: int, feature: str) -> bool:
     return feature_enabled(feature)
 
 
+def allowed(user_id: int, feature: str) -> bool:
+    """Для мест, где функция раньше была у всех с доступом или у платных: тарифы выключены - True
+    (прежнее поведение остаётся на месте вызова); включены - по тарифу, а бесплатному до конца
+    бесплатной версии как сейчас (True), после неё False."""
+    if not tiers_on():
+        return True
+    tier = tier_of(user_id)
+    if tier is None:
+        return not free_over()
+    return can(user_id, feature)
+
+
 def search_limit(user_id: int) -> Optional[int]:
     """Сколько поисков можно держать (None - без ограничения)."""
     if not tiers_on():

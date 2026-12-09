@@ -201,6 +201,7 @@ def _dispatch(handler, path: str) -> None:
     # 5. операция
     started = time.time()
     try:
+        _tier_gate(parts[0], parts[1], user_id, lang)
         data = entry["fn"](user_id, lang, params)
     except Refuse as refusal:
         body = {"ok": False, "error": refusal.code, "message": refusal.message}
@@ -211,6 +212,28 @@ def _dispatch(handler, path: str) -> None:
         return _reply(handler, 500, {"ok": False, "error": "internal"})
     logger.info("site_bridge: %s.%s ok in %.0f ms", parts[0], parts[1], (time.time() - started) * 1000)
     _reply(handler, 200, {"ok": True, "data": data if data is not None else {}})
+
+
+def _tier_gate(domain: str, op_name: str, user_id: int, lang: str) -> None:
+    """Тарифы (HOUSING_TIERS=1): сайт с жильём начинается с plus, письмо с plus, папка заявителя с max.
+    Выключено или функция человеку открыта: ничего не делает. Сбой проверки пропускает операцию (как без тарифов)."""
+    if user_id <= 0:
+        return
+    try:
+        from user_jobs import housing_tiers
+
+        if not housing_tiers.tiers_on():
+            return
+        feature = housing_tiers.bridge_feature(domain, op_name)
+        if feature is None or housing_tiers.allowed(user_id, feature):
+            return
+        import i18n
+
+        message = i18n.t("tier.locked.site" if feature == housing_tiers.SITE else "tier.locked." + feature, lang)
+    except Exception:
+        logger.exception("site_bridge: tier gate failed for %s.%s", domain, op_name)
+        return
+    raise Paywall(feature, message)
 
 
 def _bot_lang(user_id: int) -> str:

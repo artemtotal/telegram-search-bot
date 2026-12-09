@@ -16,7 +16,7 @@ from telegram.error import NetworkError
 
 import i18n
 from database import DBSession, HousingDelivery, HousingPendingDelivery, ImmoweltListing
-from user_jobs import housing_letter_store, housing_links, housing_pay_store, housing_site_buttons, housing_tier, sublet
+from user_jobs import housing_letter_store, housing_links, housing_pay_store, housing_site_buttons, housing_tier, housing_tiers, sublet
 
 
 logger = logging.getLogger(__name__)
@@ -224,6 +224,18 @@ def _tell_taken_down(bot, user_id, raw):
     housing_pay_store.log_missed(user_id, "immowelt", listing_id)
 
 
+def _drop_pending_free(user_id: int) -> None:
+    session = DBSession()
+    try:
+        session.query(HousingPendingDelivery).filter(HousingPendingDelivery.user_id == int(user_id)).delete()
+        session.commit()
+    except Exception:
+        session.rollback()
+        logger.exception("Could not drop the pending Immowelt flats of free user %s", user_id)
+    finally:
+        session.close()
+
+
 def _drop_gone_user(user_id: int) -> int:
     """02.12.2026: человек заблокировал бота (403) - отложенные Immowelt-квартиры ему снимаем и не повторяем.
 
@@ -267,6 +279,11 @@ def send_due_immowelt(context):
         ]
     finally:
         session.close()
+    if housing_tiers.free_over(now):
+        # Конец бесплатной версии: отложенное бесплатным не отправляем и убираем.
+        for user_id in sorted({uid for _r, uid, _raw, _a in pending if uid not in premium}):
+            _drop_pending_free(user_id)
+        pending = [item for item in pending if item[1] in premium]
     held = {}
     for _row_id, user_id, _raw, _attempts in pending:
         if user_id not in held:
@@ -351,6 +368,9 @@ def handle_immowelt_result(bot, payload, release=False):
         return {"ok": True, "skipped": "sublet"}
 
     premium = housing_tier.is_premium(user_id)
+    if not premium and housing_tiers.free_over():
+        # С HOUSING_FREE_END бесплатной версии нет: Immowelt-квартиры бесплатному не идут и не копятся.
+        return {"ok": True, "skipped": "free_ended"}
     if not premium and not release:
         queued = _queue_for_later(user_id, listing_id, payload)
         return {"ok": True, "queued": True, "duplicate": not queued}

@@ -227,3 +227,27 @@ def list_expired(trial: Optional[bool] = None) -> list:
         ]
     finally:
         session.close()
+
+
+def set_tier(user_id: int, tier: Optional[str]) -> bool:
+    """Тариф подписки (bot/plus/max; HOUSING_TIERS=1). None - «оплатил до тарифов» (legacy)."""
+    session = DBSession()
+    try:
+        row = session.query(HousingAccessUser).get(int(user_id))
+        if row is None:
+            return False
+        row.tier = tier
+        row.updated_at = utc_now()
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
+def get_tier(user_id: int) -> Optional[str]:
+    session = DBSession()
+    try:
+        row = session.query(HousingAccessUser).get(int(user_id))
+        return row.tier if row is not None else None
+    finally:
+        session.close()

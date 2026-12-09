@@ -52,6 +52,13 @@ def enabled() -> bool:
     return str(os.getenv("HOUSING_APPLY_TRACKER", "1") or "").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def tracker_allowed(user_id: int) -> bool:
+    """«Я подался» и «Мои заявки»: тариф bot их не включает (HOUSING_TIERS=1); иначе как раньше."""
+    from user_jobs import housing_tiers
+
+    return housing_tiers.allowed(int(user_id), housing_tiers.TRACKER)
+
+
 def _lang(user_id: int) -> str:
     return i18n.get_lang(int(user_id))
 
@@ -395,6 +402,9 @@ def handle_start(update: Update, context: CallbackContext, payload: str) -> None
     if not enabled() or not housing_monitor.is_allowed(user_id):
         context.bot.send_message(chat_id=user_id, text=_t("housing.track.unknown", user_id))
         return
+    if not tracker_allowed(user_id):
+        context.bot.send_message(chat_id=user_id, text=_t("tier.locked.tracker", user_id))
+        return
     _mark_and_answer(update, context, ref_id)
 
 
@@ -466,6 +476,9 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
     parts = str(query.data or "").split(":")
     action = parts[1] if len(parts) > 1 else ""
     arg = parts[2] if len(parts) > 2 else ""
+    if not tracker_allowed(user_id):
+        query.answer(i18n.t("tier.locked.tracker", lang), show_alert=True)
+        return
 
     def num(value) -> int:
         try:

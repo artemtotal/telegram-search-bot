@@ -28,7 +28,7 @@ from telegram.ext import CallbackContext, Filters, MessageHandler
 
 import i18n
 from database import DBSession, HousingAccessUser, HousingPayment
-from user_jobs import housing_access_store, housing_pay_store, housing_packages, housing_tier
+from user_jobs import housing_access_store, housing_pay_store, housing_packages, housing_tier, housing_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -127,14 +127,23 @@ def until_found_expiry(user_id: int) -> Optional[datetime]:
 
 def create_payment(
     user_id: int, display_name: str, months: int, rate: float, package: Optional[str] = None,
+    tier: Optional[str] = None,
 ) -> HousingPayment:
     """`package` (m1/m3/until_found) задає місяці та ціну; без нього - старий
-    вибір «N місяців» за ціною місяця."""
-    if housing_packages.valid(package):
+    вибір «N місяців» за ціною місяця. `tier` (bot/plus/max, HOUSING_TIERS=1) + `months` (1/3/6/12) -
+    ціна за тарифом і терміном (housing_tiers.amount_eur), у записі зберігається тариф."""
+    if housing_tiers.valid_tier(tier) and housing_tiers.valid_term(months):
+        package = None
+        months = int(months)
+        amount_eur = float(housing_tiers.amount_eur(tier, months))
+        amount = housing_tiers.amount_uah(tier, months, rate)
+    elif housing_packages.valid(package):
+        tier = None
         months = housing_packages.months(package)
         amount_eur = float(housing_packages.price_eur(package))
         amount = housing_packages.amount_uah(package, rate)
     else:
+        tier = None
         package = None
         amount_eur = float(months * housing_tier.PREMIUM_PRICE_EUR)
         amount = amount_uah(months, rate)
@@ -156,6 +165,7 @@ def create_payment(
             status="awaiting_receipt",
             created_at=utc_now(),
             package=package,
+            tier=tier,
         )
         session.add(row)
         session.commit()
@@ -250,6 +260,8 @@ def _grant_provisional(payment: HousingPayment) -> Optional[datetime]:
         return None
     until = utc_now() + PROVISIONAL
     housing_access_store.grant_access(user_id, payment.display_name, expires_at=until)
+    if payment.tier:
+        housing_access_store.set_tier(user_id, payment.tier)
     # Інакше щоденна перевірка одразу надішле «за 3 дні закінчується підписка».
     housing_access_store.mark_notice_sent(user_id)
     _set_status(payment.id, payment.status, provisional_until=until)
@@ -354,7 +366,9 @@ def _packages_keyboard(lang: str, rate: float) -> InlineKeyboardMarkup:
 
 def package_buttons(lang: str) -> list:
     """Три кнопки пакетів для повідомлень про кінець підписки: тап одразу веде
-    до реквізитів (без ціни в гривнях - вона на наступному екрані)."""
+    до реквізитів (без ціни в гривнях - вона на наступному екрані). При HOUSING_TIERS=1 - три тарифи."""
+    if housing_tiers.tiers_on():
+        return _tier_buttons(lang)
     return [
         [InlineKeyboardButton(
             i18n.t(
@@ -388,6 +402,9 @@ def show_months(update: Update, context: CallbackContext) -> None:
     lang = i18n.get_lang(user.id)
     rate = eur_uah_rate()
     expiry = _current_expiry(user.id)
+    if housing_tiers.tiers_on():
+        show_tiers(update, context)
+        return
     if housing_packages.enabled():
         # Хто вже на пакеті «Поки не знайду» - кнопку оплати не показуємо, лише строк.
         found_until = until_found_expiry(user.id)
@@ -433,6 +450,13 @@ def _pick_months(update: Update, context: CallbackContext) -> None:
     if months not in MONTH_OPTIONS:
         query.answer()
         return
+    if housing_tiers.tiers_on():
+        # Кнопка зі старого повідомлення: «N місяців» - це тариф bot на N місяців, якщо такий термін є.
+        if housing_tiers.valid_term(months):
+            _pick_tier_term(update, context, housing_tiers.BOT, str(months))
+        else:
+            show_tiers(update, context)
+        return
     if housing_packages.enabled():
         # Кнопка зі старого повідомлення («N місяців»): 1 і 3 - це пакети, решти більше нема.
         package = housing_packages.for_months(months)
@@ -471,6 +495,14 @@ def _pick_package(update: Update, context: CallbackContext, package: str) -> Non
             query.answer()
         return
     lang = i18n.get_lang(user.id)
+    if housing_tiers.tiers_on():
+        # Кнопка зі старого повідомлення: «3 місяці» - тариф bot на 3 місяці; «поки не знайду» більше нема.
+        old = {housing_packages.M1: 1, housing_packages.M3: 3}.get(package)
+        if old is not None:
+            _pick_tier_term(update, context, housing_tiers.BOT, str(old))
+        else:
+            show_tiers(update, context)
+        return
     found_until = until_found_expiry(user.id)
     if found_until is not None:
         _show_until_found_status(update, found_until, lang)
@@ -487,6 +519,148 @@ def _pick_package(update: Update, context: CallbackContext, package: str) -> Non
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton(i18n.t("pay.pkg.btn.other", lang), callback_data="housing:pay:start")],
+            *([[InlineKeyboardButton(i18n.t("housing.pay.btn.cash", lang), url=f"tg://user?id={ADMIN_ID}")]] if ADMIN_ID else []),
+            [InlineKeyboardButton(i18n.t("housing.pay.btn.cancel", lang), callback_data="housing:pay:cancel")],
+        ]),
+    )
+
+
+# --- тарифы (HOUSING_TIERS=1): тариф -> срок -> реквизиты ------------------------------
+
+def _tier_name(tier: str, lang: str) -> str:
+    return i18n.t(housing_tiers.tier_label_key(tier), lang)
+
+
+def _admin_button_label(payment: HousingPayment) -> str:
+    if payment.tier:
+        return f"{payment.tier} {int(payment.months)} міс."
+    return housing_packages.admin_label(payment.package, payment.months)
+
+
+def _tier_features(tier: str, lang: str) -> str:
+    """Строки карточки тарифа: «Всё из <нижнего>» и то, что добавляет этот тариф (с учётом выключателей функций max)."""
+    t = lambda key, **kw: i18n.t(key, lang, **kw)    # noqa: E731
+    if tier == housing_tiers.BOT:
+        items = [t("tier.feat.instant"), t("tier.feat.one_search"), t("tier.feat.night"), t("tier.feat.bot_only")]
+    elif tier == housing_tiers.PLUS:
+        items = [t("tier.feat.all_from", base=_tier_name(housing_tiers.BOT, lang)), t("tier.feat.site"),
+                 t("tier.feat.tracker"), t("tier.feat.searches3"), t("tier.feat.letter"), t("tier.feat.relax")]
+    else:
+        items = [t("tier.feat.all_from", base=_tier_name(housing_tiers.PLUS, lang))]
+        for feature, key in ((housing_tiers.INVITE, "guest"), (housing_tiers.MAPPE, "mappe"),
+                             (housing_tiers.REPLY, "reply"), (housing_tiers.SCAM, "scam")):
+            if housing_tiers.feature_enabled(feature):
+                items.append(t("tier.feat." + key))
+        items.append(t("tier.feat.searches_unlimited"))
+    return "\n".join("▫️ " + item for item in items)
+
+
+def _tier_buttons(lang: str) -> list:
+    rows = []
+    for tier in housing_tiers.TIER_CODES:
+        label = i18n.t("tier.btn.card", lang, name=_tier_name(tier, lang), eur=housing_tiers.tier_price(tier))
+        if tier == housing_tiers.PLUS:
+            label = "⭐ " + label
+        rows.append([InlineKeyboardButton(label, callback_data=f"housing:pay:t:{tier}")])
+    return rows
+
+
+def tiers_text(user_id: int, lang: str) -> str:
+    cards = []
+    for tier in housing_tiers.TIER_CODES:
+        star = "⭐ " if tier == housing_tiers.PLUS else ""
+        popular = i18n.t("tier.pick.popular", lang) if tier == housing_tiers.PLUS else ""
+        cards.append(
+            f"{star}<b>{_tier_name(tier, lang)} — {housing_tiers.tier_price(tier)} €/{i18n.t('tier.per_month', lang)}</b>{popular}\n"
+            + _tier_features(tier, lang)
+        )
+    current = ""
+    expiry = _current_expiry(user_id)
+    own = housing_tiers.tier_of(user_id)
+    if expiry and own:
+        current = "\n" + i18n.t("tier.pick.current", lang, name=_tier_name(own, lang), date=expiry.strftime("%d.%m.%Y")) + "\n"
+    return i18n.t("tier.pick.title", lang) + "\n\n" + "\n\n".join(cards) + "\n" + current
+
+
+def _tiers_keyboard(lang: str) -> InlineKeyboardMarkup:
+    rows = _tier_buttons(lang)
+    if ADMIN_ID:
+        rows.append([InlineKeyboardButton(i18n.t("housing.pay.btn.cash", lang), url=f"tg://user?id={ADMIN_ID}")])
+    rows.append([InlineKeyboardButton(i18n.t("housing.pay.btn.cancel", lang), callback_data="housing:pay:cancel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _answer(update: Update, text: str, keyboard) -> None:
+    query = update.callback_query
+    if query:
+        query.answer()
+        query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+    else:
+        update.effective_message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+def show_tiers(update: Update, context: CallbackContext) -> None:
+    """Экран выбора тарифа: три карточки, средняя (plus) выделена."""
+    user = update.effective_user
+    if not user:
+        return
+    lang = i18n.get_lang(user.id)
+    _answer(update, tiers_text(user.id, lang), _tiers_keyboard(lang))
+
+
+def show_terms(update: Update, context: CallbackContext, tier: str) -> None:
+    user = update.effective_user
+    if not user:
+        return
+    lang = i18n.get_lang(user.id)
+    if not housing_tiers.valid_tier(tier):
+        show_tiers(update, context)
+        return
+    rate = eur_uah_rate()
+    rows = []
+    for months in housing_tiers.terms():
+        eur = housing_tiers.amount_eur(tier, months)
+        uah = housing_tiers.amount_uah(tier, months, rate)
+        saving = housing_tiers.saving_eur(tier, months)
+        key = "tier.term.btn_save" if saving > 0 else "tier.term.btn"
+        rows.append([InlineKeyboardButton(
+            i18n.t(key, lang, months=months, eur=eur, uah=uah, save=saving), callback_data=f"housing:pay:tm:{tier}:{months}",
+        )])
+    rows.append([InlineKeyboardButton(i18n.t("tier.btn.back", lang), callback_data="housing:pay:start")])
+    rows.append([InlineKeyboardButton(i18n.t("housing.pay.btn.cancel", lang), callback_data="housing:pay:cancel")])
+    text = i18n.t("tier.term.title", lang, name=_tier_name(tier, lang), eur=housing_tiers.tier_price(tier), rate=_format_rate(rate))
+    _answer(update, text, InlineKeyboardMarkup(rows))
+
+
+def _pick_tier_term(update: Update, context: CallbackContext, tier: str, raw_months: str) -> None:
+    """Тариф и срок выбраны: сумма и карта, оплата заводится с тарифом."""
+    from user_handlers import housing_monitor
+
+    query = update.callback_query
+    user = update.effective_user
+    try:
+        months = int(raw_months)
+    except ValueError:
+        months = 0
+    if not query or not user:
+        return
+    if not housing_tiers.valid_tier(tier) or not housing_tiers.valid_term(months):
+        show_tiers(update, context)
+        return
+    lang = i18n.get_lang(user.id)
+    payment = create_payment(user.id, housing_monitor._display_name(user), months, eur_uah_rate(), tier=tier)
+    holder = i18n.t("housing.pay.holder", lang, holder=html.escape(PAY_CARD_HOLDER)) if PAY_CARD_HOLDER else ""
+    query.answer()
+    query.edit_message_text(
+        i18n.t(
+            "pay.pkg.instructions", lang,
+            name=f"{_tier_name(tier, lang)} · {i18n.t('tier.term.months', lang, months=months)}",
+            term=i18n.t("tier.term.line", lang, months=months),
+            uah=payment.amount_uah, eur=int(payment.amount_eur), card=_format_card(PAY_CARD), holder=holder,
+        ),
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(i18n.t("tier.btn.back", lang), callback_data="housing:pay:start")],
             *([[InlineKeyboardButton(i18n.t("housing.pay.btn.cash", lang), url=f"tg://user?id={ADMIN_ID}")]] if ADMIN_ID else []),
             [InlineKeyboardButton(i18n.t("housing.pay.btn.cancel", lang), callback_data="housing:pay:cancel")],
         ]),
@@ -513,7 +687,9 @@ def _admin_caption(payment: HousingPayment, user_id: int, note: str = "") -> str
         f"Telegram ID: <code>{int(user_id)}</code>",
         (f"Пакет: <b>{housing_packages.admin_label(payment.package, payment.months)}</b>"
          + (f" (технічно {payment.months} міс.)" if payment.package == housing_packages.UNTIL_FOUND else ""))
-        if housing_packages.valid(payment.package) else f"Термін: <b>{payment.months} міс.</b>",
+        if housing_packages.valid(payment.package) else (
+            "" if payment.tier else f"Термін: <b>{payment.months} міс.</b>"),
+        *([f"Тариф: <b>{html.escape(str(payment.tier))}</b>, {payment.months} міс."] if payment.tier else []),
         f"Сума: <b>{payment.amount_uah} грн</b> ({int(payment.amount_eur)} € за курсом {_format_rate(payment.eur_uah_rate)})",
     ]
     try:
@@ -540,7 +716,7 @@ def _admin_caption(payment: HousingPayment, user_id: int, note: str = "") -> str
 def _admin_keyboard(payment: HousingPayment, user_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(
-            f"✅ Дозволити {housing_packages.admin_label(payment.package, payment.months)}",
+            f"✅ Дозволити {_admin_button_label(payment)}",
             callback_data=f"housing:pay:ok:{payment.id}",
         )],
         [
@@ -688,6 +864,8 @@ def _decide(update: Update, context: CallbackContext, approve: bool) -> None:
         # Скільки давати - за пакетом цієї оплати (для старих записів без пакета - як збережено).
         months = housing_packages.effective_months(payment.package, payment.months)
         expires_at = housing_monitor.grant_paid_months(target_id, payment.display_name, months)
+        if payment.tier:
+            housing_access_store.set_tier(target_id, payment.tier)
         if not _set_status(payment.id, "approved", decided_at=utc_now(), expires_at=expires_at):
             query.answer("Цю оплату вже оброблено.", show_alert=True)
             return
@@ -743,6 +921,12 @@ def handle_callback(update: Update, context: CallbackContext) -> bool:
     elif action == "p":
         parts = query.data.split(":")
         _pick_package(update, context, parts[3] if len(parts) > 3 else "")
+    elif action == "t":
+        parts = query.data.split(":")
+        show_terms(update, context, parts[3] if len(parts) > 3 else "")
+    elif action == "tm":
+        parts = query.data.split(":")
+        _pick_tier_term(update, context, parts[3] if len(parts) > 3 else "", parts[4] if len(parts) > 4 else "")
     elif action == "cancel":
         _cancel(update, context)
     elif action == "ok":

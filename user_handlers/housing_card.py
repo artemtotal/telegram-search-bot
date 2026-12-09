@@ -42,6 +42,7 @@ from user_jobs import (
     coop_offers, housing_area, housing_journey_store, housing_search_store, housing_text_wait, housing_tier, housing_wbs,
     jobcenter_tables, propotsdam_store,
 )
+from user_jobs import housing_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -431,29 +432,42 @@ def _unlimited(user_id: int) -> bool:
     return int(user_id) == hm.ADMIN_ID or housing_tier.is_premium(int(user_id))
 
 
+def _limit(user_id: int) -> Optional[int]:
+    """Сколько поисков можно держать: None - без ограничения. Тарифы выключены - как раньше
+    (платный без ограничения, бесплатный один); включены - по тарифу (bot 1, plus 3, max без ограничения)."""
+    if housing_tiers.tiers_on():
+        if int(user_id) == hm.ADMIN_ID:
+            return None
+        return housing_tiers.search_limit(int(user_id))
+    return None if _unlimited(user_id) else FREE_SEARCH_LIMIT
+
+
 def can_add_search(user_id: int) -> bool:
-    if _unlimited(user_id):
+    limit = _limit(user_id)
+    if limit is None:
         return True
-    return len(housing_search_store.list_for_user(int(user_id))) < FREE_SEARCH_LIMIT
+    return len(housing_search_store.list_for_user(int(user_id))) < limit
 
 
 def can_activate(user_id: int, search_id: int) -> bool:
     """Безкоштовно працює лише один пошук: увімкнути інший можна, коли решта на паузі."""
-    if _unlimited(user_id):
+    limit = _limit(user_id)
+    if limit is None:
         return True
     active = [s for s in hm.user_searches(int(user_id))
               if s["search_id"] != int(search_id) and not hm._search_paused(s)]
-    return len(active) < FREE_SEARCH_LIMIT
+    return len(active) < limit
 
 
 def pause_extra_searches(user_id: int) -> List[int]:
     """Безкоштовному лишає увімкненим один пошук (найстаріший із робочих), решту
     ставить на паузу. Повертає id поставлених на паузу."""
-    if _unlimited(user_id):
+    limit = _limit(user_id)
+    if limit is None:
         return []
     active = [s for s in hm.user_searches(int(user_id)) if not hm._search_paused(s)]
     paused = []
-    for search in active[FREE_SEARCH_LIMIT:]:
+    for search in active[limit:]:
         for item in search["items"]:
             source, filter_id = hm.housing_search_grouping.item_key(item)
             hm._set_one_filter_active(source, filter_id, False, int(user_id))

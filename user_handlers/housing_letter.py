@@ -79,7 +79,7 @@ def _upgrade_keyboard(lang: str) -> InlineKeyboardMarkup:
 def _locked_text(user_id: int, lang: str) -> str:
     """Текст замка письма; если одно бесплатное письмо уже потрачено, первой строкой об этом (28.11.2026)."""
     text = i18n.t("housing.letter.locked", lang, price=housing_tier.PREMIUM_PRICE_EUR)
-    if not housing_tier.is_premium(user_id) and not store.trial_unused(user_id):
+    if not store._is_premium(user_id) and not store.trial_unused(user_id):
         text = i18n.t("housing.letter.trial_used", lang) + "\n\n" + text
     return text
 

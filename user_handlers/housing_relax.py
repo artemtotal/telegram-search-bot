@@ -29,7 +29,7 @@ from telegram.ext import CallbackContext
 import i18n
 from database import DBSession, HousingSendLog
 from user_handlers import housing_monitor as hm
-from user_jobs import housing_journey_store, housing_search_store
+from user_jobs import housing_journey_store, housing_search_store, housing_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +253,10 @@ def offer_rows(search_id: int, criteria: Dict, base: int, found: List[Tuple[str,
 
 def report_for_search(user_id: int, search_id: int, market: Optional[Market] = None):
     """(пошук, скільки зараз, поступки) або None, якщо пошуку вже нема."""
+    from user_jobs import housing_tiers
+
+    if not housing_tiers.allowed(int(user_id), housing_tiers.RELAX):    # тариф bot: подсказок «расширь» нет
+        return None
     search = housing_search_store.get(int(search_id), int(user_id))
     if search is None:
         return None
@@ -280,6 +284,9 @@ def apply(update: Update, context: CallbackContext) -> None:
     search = housing_search_store.get(search_id, int(user.id))
     if search is None or code not in RELAX_CODES or not hm.is_allowed(user.id):
         query.answer(i18n.t("housing.toast.not_your_filter", lang), show_alert=True)
+        return
+    if not housing_tiers.allowed(int(user.id), housing_tiers.RELAX):
+        query.answer(i18n.t("tier.locked.relax", lang), show_alert=True)
         return
     criteria = relax(search["criteria"], code)
     query.answer(i18n.t("housing.relax.applying", lang))
@@ -357,6 +364,8 @@ def quiet_filters_job(context, only: Optional[set] = None) -> Dict[str, int]:
         if only is not None and user_id not in only:
             continue
         if user_id == hm.ADMIN_ID or user_id in got_flats:
+            continue
+        if not housing_tiers.allowed(user_id, housing_tiers.RELAX):
             continue
         if not housing_journey_store.quiet_nudge_due(user_id, now - timedelta(days=QUIET_REPEAT_DAYS)):
             continue

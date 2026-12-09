@@ -125,6 +125,23 @@ def _packages(lang, rate):
     return items
 
 
+def _tiers(lang, rate):
+    """Тарифы (HOUSING_TIERS=1): код, название, цена в месяц и сроки с суммами, скидкой и выгодой."""
+    from user_jobs import housing_tiers as ht
+
+    items = []
+    for tier in ht.TIER_CODES:
+        terms = []
+        for months in ht.terms():
+            terms.append({
+                "months": months, "eur": ht.amount_eur(tier, months), "uah": ht.amount_uah(tier, months, rate),
+                "save": ht.saving_eur(tier, months), "discount": ht.discounts()[months],
+            })
+        items.append({"code": tier, "name": _t(ht.tier_label_key(tier), lang), "eur_month": ht.tier_price(tier),
+                      "popular": tier == ht.PLUS, "terms": terms})
+    return items
+
+
 def _price_month():
     from user_jobs import housing_tier
 
@@ -141,6 +158,12 @@ def _pick(code):
     return (None, int(match.group(1))) if match else None
 
 
+def _tiers_on():
+    from user_jobs import housing_tiers
+
+    return housing_tiers.tiers_on()
+
+
 def _view(payment, lang):
     from user_jobs import housing_packages as hpk
 
@@ -149,7 +172,9 @@ def _view(payment, lang):
         "id": int(payment.id),
         "status": payment.status,
         "package": pkg,
-        "name": _t("pay.pkg.name." + pkg, lang) if pkg else "%d" % payment.months,
+        "tier": payment.tier or None,
+        "name": _t("pay.pkg.name." + pkg, lang) if pkg else (
+            _t("tier.name." + payment.tier, lang) if payment.tier in ("bot", "plus", "max") else "%d" % payment.months),
         "months": int(payment.months),
         "eur": int(payment.amount_eur),
         "uah": int(payment.amount_uah),
@@ -202,7 +227,8 @@ def info(user_id, lang, params):
         "until": _date(expiry),
         "until_found": _date(found_until),
         "rate": hp._format_rate(rate),
-        "packages": _packages(lang, rate) if enabled and found_until is None else [],
+        "packages": [] if _tiers_on() else (_packages(lang, rate) if enabled and found_until is None else []),
+        "tiers": _tiers(lang, rate) if (enabled and _tiers_on()) else [],
         "last": None,
         "open": None,
         "cash_url": _cash_url(),
@@ -228,11 +254,25 @@ def create(user_id, lang, params):
     hp = _hp()
     if not hp.enabled():
         raise Refuse("unavailable", _t("paysite.unavailable", lang))
-    picked = _pick(str(params.get("package") or ""))
-    if picked is None:
-        raise Refuse("bad_request", _t("paysite.closed", lang))
-    package, months = picked
-    found_until = hp.until_found_expiry(user_id)
+    tier = None
+    if _tiers_on():
+        from user_jobs import housing_tiers as ht
+
+        tier = str(params.get("tier") or "")
+        try:
+            months = int(params.get("months") or 0)
+        except (TypeError, ValueError):
+            months = 0
+        if not (ht.valid_tier(tier) and ht.valid_term(months)):
+            raise Refuse("bad_request", _t("paysite.closed", lang))
+        package = None
+        found_until = None
+    else:
+        picked = _pick(str(params.get("package") or ""))
+        if picked is None:
+            raise Refuse("bad_request", _t("paysite.closed", lang))
+        package, months = picked
+        found_until = hp.until_found_expiry(user_id)
     if found_until is not None:
         raise Refuse("until_found", _t("paysite.until_found", lang, date=found_until.strftime("%d.%m.%Y")))
     now = time.time()
@@ -246,11 +286,12 @@ def create(user_id, lang, params):
         # двойной тап: тот же пакет за последние минуты -> прежняя запись (чтобы не плодить строки)
         prev = hp.open_payment(user_id, since=hp.utc_now() - REUSE_WINDOW)
         if (prev is not None and prev.status == "awaiting_receipt" and (prev.package or None) == package
+                and (prev.tier or None) == tier
                 and (package is not None or int(prev.months) == months)
                 and abs(float(prev.eur_uah_rate) - float(hp.eur_uah_rate())) < 1e-9):
             payment = prev
         else:
-            payment = hp.create_payment(user_id, _display_name(user_id), months, hp.eur_uah_rate(), package=package)
+            payment = hp.create_payment(user_id, _display_name(user_id), months, hp.eur_uah_rate(), package=package, tier=tier)
     return {"payment": dict(_view(payment, lang), **_requisites(lang)), "cash_url": _cash_url(), "cash_note": _t("paysite.cash_note", lang)}
 
 

@@ -148,6 +148,8 @@ def letter_link(user_id: int, source: str, listing_key: str, premium: bool) -> s
     Empty when the bot's username isn't known yet (no broken link)."""
     if not _bot_username or not listing_key:
         return ""
+    if _paid_without_letter(user_id):       # тариф bot: письма и «я подался» нет, только уведомление
+        return ""
     try:
         # «✍️ Лист · ✅ Подався» одним рядком (HOUSING_APPLY_TRACKER=1).
         from user_handlers import housing_tracker
@@ -191,14 +193,24 @@ PENDING_TTL = timedelta(minutes=10)
 
 
 def _is_premium(user_id: int) -> bool:
-    from user_jobs import housing_tier
+    """Письмо без пробы: подписка; при тарифах (HOUSING_TIERS=1) - тариф plus и выше (housing_tiers.can)."""
+    from user_jobs import housing_tier, housing_tiers
 
+    if housing_tiers.tiers_on():
+        return bool(housing_tiers.can(int(user_id), housing_tiers.LETTER))
     return bool(housing_tier.is_premium(int(user_id)))
+
+
+def _paid_without_letter(user_id: int) -> bool:
+    """Тариф bot: оплачено, но письма в тарифе нет (и пробного письма тоже: оно для бесплатных)."""
+    from user_jobs import housing_tiers
+
+    return housing_tiers.tiers_on() and housing_tiers.tier_of(int(user_id)) is not None and not _is_premium(user_id)
 
 
 def free_left(user_id: int) -> int:
     """Сколько пробных писем осталось: 1 или 0. У подписчика 0 (ему проба не нужна). Идущая генерация пробу ещё не тратит."""
-    if _is_premium(user_id):
+    if _is_premium(user_id) or _paid_without_letter(user_id):
         return 0
     session = DBSession()
     try:
@@ -219,6 +231,8 @@ def begin_letter(user_id: int) -> Optional[str]:
     uid = int(user_id)
     if _is_premium(uid):
         return "sub"
+    if _paid_without_letter(uid):
+        return None
     now = utc_now()
     session = DBSession()
     try:
@@ -266,6 +280,8 @@ def finish_letter(user_id: int, mode: Optional[str], ok: bool) -> None:
 
 def trial_unused(user_id: int) -> bool:
     """Проба не потрачена (без проверки подписки: для подписи ссылки, где подписка уже известна)."""
+    if _paid_without_letter(user_id):
+        return False
     session = DBSession()
     try:
         row = session.query(HousingLetterTrial).get(int(user_id))
