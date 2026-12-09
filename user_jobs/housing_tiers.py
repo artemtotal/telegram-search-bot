@@ -261,7 +261,7 @@ def bridge_feature(domain: str, op_name: str) -> Optional[str]:
         return LETTER
     if domain != "housing":
         return None
-    if op_name in ("me", "status", "help"):
+    if op_name in ("me", "status", "help", "plan"):
         return None
     if op_name.startswith("mappe_"):
         return MAPPE

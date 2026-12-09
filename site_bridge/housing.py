@@ -280,6 +280,23 @@ def _tracker_on() -> bool:
     return bool(housing_tracker.enabled())
 
 
+@op("housing", "plan")
+def plan(user_id, lang, params):
+    """Тариф человека и что в него входит (HOUSING_TIERS): сайт показывает замки и выбор тарифа. Только чтение.
+    Тарифы выключены: {"tiers": false}."""
+    from user_jobs import housing_tiers as ht
+
+    if not ht.tiers_on():
+        return {"tiers": False}
+    tier = ht.tier_of(user_id)
+    features = sorted(f for f in (ht.NIGHT, ht.SITE, ht.LETTER, ht.TRACKER, ht.RELAX, ht.INVITE, ht.MAPPE, ht.REPLY, ht.SCAM)
+                      if ht.can(user_id, f))
+    return {
+        "tiers": True, "tier": tier, "features": features, "search_limit": ht.search_limit(user_id),
+        "free_over": ht.free_over(), "free_end": ht.free_end_utc().strftime("%Y-%m-%dT%H:%M:%SZ") if ht.free_end_utc() else None,
+    }
+
+
 @op("housing", "status")
 def status(user_id, lang, params):
     return _status(user_id, lang)

@@ -36,6 +36,7 @@ class TextWaitTests(unittest.TestCase):
             housing_text_wait.SUPPORT: datetime.utcnow(), housing_text_wait.LETTER: {"step": 0},
             housing_text_wait.MAPPE: {"field": "name"}, housing_text_wait.TRACKER: 5,
             housing_text_wait.SURVEY: {"at": datetime.utcnow()}, housing_text_wait.CARD: {"sid": 3, "input": "min_rooms"},
+            housing_text_wait.MAX_REPLY: True, housing_text_wait.MAX_SCAM: True,
         }
 
     def test_a_new_wait_drops_every_other_one(self):

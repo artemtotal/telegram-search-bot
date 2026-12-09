@@ -730,6 +730,17 @@ class BridgeGateTest(Base_):
         with mock.patch.object(housing_tiers, "free_over", return_value=True):
             self.assertEqual(self.gate("housing", "feed", FREE), "site")
 
+    def test_plan_op_reports_tier_and_features(self):
+        from site_bridge import housing
+        with mock.patch.dict(os.environ, {"HOUSING_TIERS": "0"}):
+            self.assertEqual(housing.plan(PLUSU, "uk", {}), {"tiers": False})
+        self.tiers_env()
+        data = housing.plan(PLUSU, "uk", {})
+        self.assertEqual((data["tier"], data["search_limit"]), ("plus", 3))
+        self.assertIn("site", data["features"])
+        self.assertNotIn("scam", data["features"])
+        self.assertEqual(data["free_end"], "2026-12-31T23:00:00Z")
+
     def test_site_pay_lists_the_tiers_with_sums_and_savings(self):
         from site_bridge import pay
         self.tiers_env()
