@@ -571,7 +571,9 @@ def searches(user_id, lang, params):
     _need_access(user_id, lang)
     items = [_ser(n, s, lang) for n, s in enumerate(_searches(user_id), 1)]
     limits = _limits(user_id)
-    return {"items": items, **limits, "paid_note": "" if limits["can_add"] else _t("web.second_paid", lang)}
+    shared = [dict(_ser(n, s, lang), shared=True)
+              for n, s in enumerate(_hm().shared_searches(int(user_id)), 1)]
+    return {"items": items, "shared": shared, **limits, "paid_note": "" if limits["can_add"] else _t("web.second_paid", lang)}
 
 
 def _place_label(option: dict) -> str:

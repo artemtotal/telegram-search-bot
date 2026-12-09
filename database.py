@@ -348,6 +348,10 @@ class HousingAccessUser(Base):
     # Тариф (HOUSING_TIERS=1, user_jobs/housing_tiers.py): bot / plus / max. None - оплатил
     # до введения тарифов (или подарок/ручная выдача): функции как сейчас, «legacy».
     tier = Column(TEXT)
+    # Переход на другой тариф без ожидания конца срока (housing_tiers.plan_purchase): после tier_switch_at
+    # действует tier_next (остаток прежнего срока на прежнем тарифе). Оба пусты - перехода нет.
+    tier_next = Column(TEXT)
+    tier_switch_at = Column(DATETIME)
     created_at = Column(DATETIME, nullable=False)
     updated_at = Column(DATETIME, nullable=False)
 
@@ -1618,6 +1622,16 @@ class HousingFreeDaily(Base):
     last_sent_at = Column(DATETIME, nullable=False)
 
 
+class HousingEndHint(Base):
+    """Когда бесплатному до HOUSING_FREE_END в последний раз показали строку «с 1 января бесплатной
+    версии не будет» (не чаще раза в 3 дня, housing_end_hint)."""
+
+    __tablename__ = 'housing_end_hint'
+
+    user_id = Column(INTEGER, primary_key=True)
+    last_shown_at = Column(DATETIME, nullable=False)
+
+
 Base.metadata.create_all(engine)
 
 
@@ -1687,6 +1701,8 @@ _ensure_column('housing_payment', 'provisional_until', 'DATETIME')
 _ensure_column('housing_payment', 'package', 'TEXT')
 _ensure_column('housing_payment', 'tier', 'TEXT')
 _ensure_column('housing_access_user', 'tier', 'TEXT')
+_ensure_column('housing_access_user', 'tier_next', 'TEXT')
+_ensure_column('housing_access_user', 'tier_switch_at', 'DATETIME')
 _ensure_column('housing_send_log', 'snapshot', 'TEXT')
 # Етап 1 «Берлін і Бранденбург» (02.11.2026): індекс і регіон квартири, місце фільтра.
 _ensure_column('immoscout_listing', 'plz', 'TEXT')

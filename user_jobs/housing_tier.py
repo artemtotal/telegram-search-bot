@@ -119,19 +119,24 @@ def free_footer(user_id: int) -> str:
     """The note under every flat a free-tier person gets: the next hint about
     one paid feature (housing_free_hints), and the old fixed line when hints
     are off or anything in them fails - the flat must be delivered anyway."""
+    lang = i18n.get_lang(int(user_id))
+    try:        # тарифы включены, дата не прошла: раз в 3 дня строка «с 1 января бесплатной версии не будет»
+        end_line = housing_tiers.end_hint(int(user_id), lang)
+    except Exception:  # noqa: BLE001
+        logger.exception("End-of-free hint failed for %s", user_id)
+        end_line = ""
     try:
         from user_jobs import housing_free_hints
 
         if housing_free_hints.enabled():
             hint = housing_free_hints.build(int(user_id))
             if hint:
-                return hint
+                return hint + end_line
     except Exception:
         logger.exception("Free-tier hint failed for %s, using the fixed footer", user_id)
-    lang = i18n.get_lang(int(user_id))
     return "\n\n" + i18n.t(
         "housing.free.footer", lang, hours=free_delay_hours(), price=PREMIUM_PRICE_EUR,
-    )
+    ) + end_line
 
 
 # Що з квартири запам'ятати в журналі відправок (housing_send_log.snapshot).

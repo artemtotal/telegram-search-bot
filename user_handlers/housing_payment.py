@@ -261,7 +261,7 @@ def _grant_provisional(payment: HousingPayment) -> Optional[datetime]:
     until = utc_now() + PROVISIONAL
     housing_access_store.grant_access(user_id, payment.display_name, expires_at=until)
     if payment.tier:
-        housing_access_store.set_tier(user_id, payment.tier)
+        housing_tiers.store_tier(user_id, payment.tier, None, None)
     # Інакше щоденна перевірка одразу надішле «за 3 дні закінчується підписка».
     housing_access_store.mark_notice_sent(user_id)
     _set_status(payment.id, payment.status, provisional_until=until)
@@ -863,9 +863,13 @@ def _decide(update: Update, context: CallbackContext, approve: bool) -> None:
             housing_access_store.set_active(target_id, False)
         # Скільки давати - за пакетом цієї оплати (для старих записів без пакета - як збережено).
         months = housing_packages.effective_months(payment.package, payment.months)
+        before = old_expiry = None
+        if payment.tier:
+            # Переход на другой тариф без ожидания конца срока: остаток сохраняется (housing_tiers.plan_purchase).
+            before, old_expiry = housing_tiers.tier_state(target_id), _current_expiry(target_id)
         expires_at = housing_monitor.grant_paid_months(target_id, payment.display_name, months)
         if payment.tier:
-            housing_access_store.set_tier(target_id, payment.tier)
+            housing_tiers.apply_purchase(target_id, payment.tier, months, before, old_expiry, housing_monitor._add_months)
         if not _set_status(payment.id, "approved", decided_at=utc_now(), expires_at=expires_at):
             query.answer("Цю оплату вже оброблено.", show_alert=True)
             return

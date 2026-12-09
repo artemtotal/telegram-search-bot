@@ -17,6 +17,7 @@
 Переменные окружения (умолчание):
     HOUSING_TIERS=0                       включает тарифы
     HOUSING_FREE_END=2027-01-01           с этой даты (полночь по Берлину) бесплатным квартиры не приходят
+    HOUSING_FREE_END_HINT=1               до этой даты бесплатному раз в 3 дня строка под квартирой «с даты бесплатной не будет»
     HOUSING_TIER_PRICE_BOT=5, _PLUS=10, _MAX=15
     HOUSING_TIER_DISCOUNTS=1:0,3:20,6:25,12:30   «месяцы:скидка %», это же список сроков
     HOUSING_MAX_GUEST / _MAPPE / _REPLY / _SCAM = 1   выключатели функций тарифа max
@@ -29,7 +30,7 @@ from typing import Dict, FrozenSet, List, Optional, Tuple
 
 import pytz
 
-from database import DBSession, HousingAccessUser
+from database import DBSession, HousingAccessUser, HousingEndHint
 
 BERLIN = pytz.timezone("Europe/Berlin")
 
@@ -120,6 +121,48 @@ def free_over(now: Optional[datetime] = None) -> bool:
     return (now or datetime.utcnow()) >= end
 
 
+END_HINT_GAP_DAYS = 3
+
+
+def end_hint_enabled() -> bool:
+    return _env("HOUSING_FREE_END_HINT", "1") != "0"
+
+
+def end_hint(user_id: int, lang: str, now: Optional[datetime] = None) -> str:
+    """Одна строка бесплатному под квартирой: с такой-то даты бесплатной версии не будет. Тарифы включены,
+    дата не прошла, выключатель не 0, в этом человеке не показывали последние 3 дня. Возвращает "" или
+    "
+
+<строка>" и запоминает показ. `now` - naive UTC."""
+    if not tiers_on() or not end_hint_enabled():
+        return ""
+    end = free_end_utc()
+    now = now or datetime.utcnow()
+    if end is None or now >= end:
+        return ""
+    from datetime import timedelta
+
+    import i18n
+
+    session = DBSession()
+    try:
+        row = session.query(HousingEndHint).get(int(user_id))
+        if row is not None and now - row.last_shown_at < timedelta(days=END_HINT_GAP_DAYS):
+            return ""
+        if row is None:
+            session.add(HousingEndHint(user_id=int(user_id), last_shown_at=now))
+        else:
+            row.last_shown_at = now
+        session.commit()
+    except Exception:  # noqa: BLE001 - подсказка не должна мешать доставке квартиры
+        session.rollback()
+        return ""
+    finally:
+        session.close()
+    local = pytz.utc.localize(end).astimezone(BERLIN)
+    return "\n\n" + i18n.t("tier.hint.free_end", lang, date=local.strftime("%d.%m.%Y"))
+
+
 # --- цены, сроки, скидки --------------------------------------------------------
 
 def tier_price(tier: str) -> int:
@@ -175,6 +218,20 @@ def amount_uah(tier: str, months: int, rate: float) -> int:
 
 # --- кто какого тарифа ------------------------------------------------------------
 
+# Порядок «выше/ниже» для перехода на другой тариф: legacy (plus + папка, поиски без ограничений) между plus и max.
+RANK = {BOT: 1, PLUS: 2, LEGACY: 3, MAX: 4}
+
+
+def effective_tier(row, now: Optional[datetime] = None) -> Optional[str]:
+    """Тариф строки подписки на момент `now` (naive UTC) с учётом отложенного перехода (tier_next)."""
+    code = row.tier
+    nxt = getattr(row, "tier_next", None)
+    switch = getattr(row, "tier_switch_at", None)
+    if nxt and switch and (now or datetime.utcnow()) >= switch:
+        code = nxt
+    return code if code in TIER_CODES else LEGACY
+
+
 def row_tier(user_id: int) -> Optional[str]:
     """Тариф по строке подписки: bot/plus/max, legacy (оплатил до тарифов, подарок, пробный) или None."""
     session = DBSession()
@@ -182,9 +239,72 @@ def row_tier(user_id: int) -> Optional[str]:
         row = session.query(HousingAccessUser).get(int(user_id))
         if row is None or not row.active:
             return None
-        return row.tier if row.tier in TIER_CODES else LEGACY
+        return effective_tier(row)
     finally:
         session.close()
+
+
+def plan_purchase(cur: str, nxt: Optional[str], switch: Optional[datetime], old_expiry: Optional[datetime],
+                  new: str, months: int, now: datetime, add_months) -> Tuple[str, Optional[str], Optional[datetime]]:
+    """Правило перехода на другой тариф при покупке, пока прежний срок не кончился (09.12.2026):
+    остаток прежнего срока сохраняется целиком, срок покупки просто добавляется (сумма сроков, как при
+    продлении). Что идёт раньше: выше тариф - новый начинается сразу, затем остаток прежнего; ниже -
+    прежний доходит до конца, затем новый. Тот же тариф - обычное продление.
+    Возвращает (tier, tier_next, tier_switch_at). `add_months(datetime, n)` - как в grant_paid_months."""
+    if not old_expiry or old_expiry <= now:
+        return new, None, None
+    if nxt and switch and switch > now:                 # переход уже запланирован
+        if new == nxt:
+            return cur, nxt, switch                     # продлён хвост
+        if new == cur:
+            return cur, nxt, add_months(switch, months)  # продлена первая часть
+        cur = cur if RANK[cur] <= RANK[nxt] else nxt     # третий тариф: остаток сводим к младшему
+    if cur == new:
+        return new, None, None
+    if RANK[new] > RANK[cur]:
+        return new, cur, add_months(now, months)
+    return cur, new, old_expiry
+
+
+def tier_state(user_id: int, now: Optional[datetime] = None) -> Tuple[Optional[str], Optional[str], Optional[datetime]]:
+    """(tier, tier_next, switch_at) строки подписки как есть на `now`: уже наступивший переход сведён в tier."""
+    now = now or datetime.utcnow()
+    session = DBSession()
+    try:
+        row = session.query(HousingAccessUser).get(int(user_id))
+        if row is None:
+            return None, None, None
+        cur = effective_tier(row, now)
+        if row.tier_next and row.tier_switch_at and row.tier_switch_at > now:
+            return (row.tier if row.tier in TIER_CODES else LEGACY), (
+                row.tier_next if row.tier_next in TIER_CODES else LEGACY), row.tier_switch_at
+        return cur, None, None
+    finally:
+        session.close()
+
+
+def store_tier(user_id: int, tier: str, tier_next: Optional[str], switch: Optional[datetime]) -> None:
+    session = DBSession()
+    try:
+        row = session.query(HousingAccessUser).get(int(user_id))
+        if row is None:
+            return
+        row.tier, row.tier_next, row.tier_switch_at = tier, tier_next, switch
+        row.updated_at = datetime.utcnow()
+        session.commit()
+    finally:
+        session.close()
+
+
+def apply_purchase(user_id: int, new: str, months: int, before: Tuple, old_expiry: Optional[datetime],
+                   add_months, now: Optional[datetime] = None) -> Tuple[str, Optional[str], Optional[datetime]]:
+    """Записывает тариф после оплаты. `before` - tier_state() ДО продления срока, `old_expiry` - конец
+    оплаченного срока до продления (None, если ничего не шло)."""
+    now = now or datetime.utcnow()
+    cur, nxt, switch = before
+    plan = plan_purchase(cur or LEGACY, nxt, switch, old_expiry, new, months, now, add_months)
+    store_tier(user_id, *plan)
+    return plan
 
 
 def tier_of(user_id: int) -> Optional[str]:

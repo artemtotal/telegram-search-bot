@@ -1,2 +1,0 @@
-{"ts": 1796842131.3378537, "source": "kleinanzeigen:parse", "kind": "error", "title": "Kleinanzeigen: розбір сторінки повернув 0 оголошень", "detail": "Порожньо навіть після 3 спроб поспіль — схоже, змінилась розмітка сторінки пошуку, варто перевірити вручну."}
-{"ts": 1796842142.8035562, "source": "propotsdam:fetch", "kind": "error", "title": "ProPotsdam не смог собрать квартиры", "detail": "Причина: boom"}

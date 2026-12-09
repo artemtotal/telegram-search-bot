@@ -32,7 +32,11 @@ def _owner_is_max(session, owner_id: int) -> bool:
     if admin and int(owner_id) == admin:
         return True
     row = session.query(HousingAccessUser).get(int(owner_id))
-    return bool(row and row.active and row.tier == "max")
+    if not (row and row.active):
+        return False
+    from user_jobs import housing_tiers
+
+    return housing_tiers.effective_tier(row) == housing_tiers.MAX
 
 
 def current_for_owner(owner_id: int) -> Optional[HousingGuest]:

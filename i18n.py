@@ -42,7 +42,20 @@ def get_lang(user_id: int) -> str:
     return lang if lang in SUPPORTED_LANGS else DEFAULT_LANG
 
 
+def _free_ended() -> bool:
+    try:
+        from user_jobs import housing_tiers
+
+        return housing_tiers.free_over()
+    except Exception:  # noqa: BLE001 - перевод не должен падать из-за тарифов
+        return False
+
+
 def t(key: str, lang: str = DEFAULT_LANG, **kwargs) -> str:
+    # HOUSING_TIERS=1 после HOUSING_FREE_END: у строки про бесплатную версию есть вариант «<ключ>.ended»
+    # (translations/tiers.*.json), он подменяет её сам, во всех местах вызова сразу.
+    if (key + ".ended") in _TRANSLATIONS[DEFAULT_LANG] and _free_ended():
+        key = key + ".ended"
     table = _TRANSLATIONS.get(lang) or _TRANSLATIONS[DEFAULT_LANG]
     text = table.get(key) or _TRANSLATIONS[DEFAULT_LANG].get(key) or f"[[{key}]]"
     if kwargs:

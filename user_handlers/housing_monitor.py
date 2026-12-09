@@ -3778,6 +3778,32 @@ def _search_buttons(searches: list, prefix: str, lang: str = "uk") -> list:
     return rows
 
 
+def shared_searches(user_id: int) -> list:
+    """Общие поиски: у второго аккаунта подписки на двоих (тариф max, HOUSING_TIERS=1) это поиски владельца,
+    только для просмотра. Остальным - пусто. Квартиры по ним приходят владельцу."""
+    try:
+        if not housing_tiers.tiers_on():
+            return []
+        from user_jobs import housing_guest_store
+
+        owner = housing_guest_store.owner_of(int(user_id))
+        return user_searches(int(owner)) if owner else []
+    except Exception:  # noqa: BLE001 - общие поиски не должны ломать собственный список
+        logger.exception("Could not read the shared searches of %s", user_id)
+        return []
+
+
+def _shared_text(user_id: int, lang: str) -> str:
+    shared = shared_searches(user_id)
+    if not shared:
+        return ""
+    from user_handlers import housing_card
+
+    parts = [i18n.t("tier.guest.shared_title", lang)]
+    parts += [housing_card.card_text(number, search, lang) for number, search in enumerate(shared[:5], 1)]
+    return "\n\n" + "\n\n".join(parts)
+
+
 def _self_manage_keyboard(user_id: int, lang: str = "uk", searches: Optional[list] = None) -> InlineKeyboardMarkup:
     searches = user_searches(user_id) if searches is None else searches
     rows = _search_buttons(searches, "housing:s:", lang)
@@ -3803,12 +3829,13 @@ def show_self_manage(update: Update, context: CallbackContext, edit: bool = Fals
         return
     lang = i18n.get_lang(user.id)
     searches = user_searches(int(user.id))
-    if len(searches) == 1:
+    shared = _shared_text(int(user.id), lang)
+    if len(searches) == 1 and not shared:
         # Один фільтр - одразу його картка, як у XATA, без проміжного списку.
         from user_handlers import housing_card
         housing_card.open_card(update, context, searches[0]["search_id"], edit=edit)
         return
-    _edit_or_reply(update, _self_manage_text(searches, lang), _self_manage_keyboard(user.id, lang, searches), edit)
+    _edit_or_reply(update, _self_manage_text(searches, lang) + shared, _self_manage_keyboard(user.id, lang, searches), edit)
 
 
 def _admin_user_header(context: CallbackContext, user_id: int) -> str:
