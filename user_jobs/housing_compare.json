@@ -1,12 +1,11 @@
 {
- "_comment": "Цены платного доступа для ищущих жильё на других площадках. ТОЛЬКО подтверждённые на официальной странице цен; нет цены - null (строка не показывается). Обновлять: скопировать в config/housing_compare.json (том бота) и поправить, код не нужен. eur_month: цена за месяц при оплате на 1/3/12 месяцев.",
- "checked": "09.12.2026",
+ "_comment": "Платные тарифы для ищущих жильё на других площадках. Цены в евро за месяц, с НДС, при оплате на N месяцев (ключ = число месяцев). show = какие сроки показывать, по порядку: первым идёт годовой. source_kind: official (официальная страница) или reviews (независимые обзоры). reliability: high/medium/low (для справки). checked: дата проверки ДД.ММ.ГГГГ; старше 120 дней - площадка сама скрывается; нет площадок - блока нет. Immowelt и Kleinanzeigen не показываем: платного тарифа для ищущих нет или не подтверждено. Обновлять: скопировать файл в config/housing_compare.json (том бота) и поправить, код не нужен. Источники и разбор: C:/opt/scheduled/artem-digest/housing-compare-prices-0912.md",
  "portals": [
-  {"key": "immoscout", "name": "ImmoScout24 MieterPlus (Suchen+)", "url": "https://www.immobilienscout24.de/suchende/suchenplus-mitgliedschaft-mieten.html",
-   "eur_month": {"1": null, "3": null, "12": null},
-   "note": "Проверено 09.12.2026: публичные страницы тарифа цен не показывают, цена только в оформлении заказа."},
-  {"key": "immowelt", "name": "Immowelt", "url": "https://www.immowelt.de/hilfekontakt/suchender",
-   "eur_month": {"1": null, "3": null, "12": null},
-   "note": "Проверено 09.12.2026: платного доступа для ищущих жильё не найдено (аккаунт и поисковые подписки бесплатные)."}
+  {"name": "ImmoScout24 Suchen+", "tariff": "Standard", "eur_month": {"3": 29.99, "6": 19.99, "12": 12.99}, "show": [12, 3],
+   "source_kind": "reviews", "reliability": "medium", "checked": "09.12.2026",
+   "source": ["https://wohnticker.de/ratgeber/immoscout-mieterplus-kosten (Stand 29.09.2026, обновлено 11.10.2026)", "https://getwohnio.com/en/guides/immoscout24-plus (23.11.2026)", "https://www.immobilienscout24.de/meinkonto/premium-mitgliedschaft.html (официально, без цен)"]},
+  {"name": "WG-Gesucht Plus", "tariff": "Plus", "eur_month": {"1": 20.90, "3": 19.90, "12": 13.90}, "show": [12, 1],
+   "source_kind": "official", "reliability": "high", "checked": "09.12.2026",
+   "source": ["https://www.wg-gesucht.de/en/plus", "https://www.wg-gesucht.de/en/wgg-plus-info.html"]}
  ]
 }

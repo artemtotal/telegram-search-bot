@@ -448,85 +448,116 @@ class SiteBridgeTest(Base_):
 
 
 class CompareBlockTest(Base_):
-    """Блок «сколько стоит у других»: только подтверждённые цены, иначе блока нет."""
+    """Блок «сколько стоит у других»: цены из файла данных, свежесть, только настоящие числа."""
+    NOW = datetime(2026, 12, 10)
 
     def setUp(self):
         super().setUp()
-        self.tiers_env()
+        self.tiers_env(HOUSING_TIER_COMPARE_MAX_AGE_DAYS="100000")      # тесты не зависят от сегодняшней даты (правило 120 дней проверяется с now)
         import tempfile
         self.dir = tempfile.mkdtemp()
 
-    def data(self, **kw):
+    def data(self, portals=None, **kw):
         import json
-        body = {"checked": "09.12.2026", "portals": [
-            {"name": "Portal A", "eur_month": {"1": 30, "3": 25.5, "12": 20}},
-            {"name": "Portal B", "eur_month": {"1": None, "3": None, "12": None}}]}
-        body.update(kw)
+        portals = portals if portals is not None else [
+            {"name": "Portal A Plus", "eur_month": {"3": 29.99, "12": 12.99}, "show": [12, 3], "source_kind": "reviews", "checked": "09.12.2026"},
+            {"name": "Portal B Plus", "eur_month": {"1": 20.9, "12": 13.9}, "show": [12, 1], "source_kind": "official", "checked": "09.12.2026"}]
         path = os.path.join(self.dir, "c.json")
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(body, fh)
+            json.dump({"portals": portals, **kw}, fh)
         patcher = mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE_FILE": path})
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def block(self, lang="ru"):
+    def block(self, lang="ru", now=None):
         from user_jobs import housing_compare
-        return housing_compare.lines(lang)
-
-    def test_the_shipped_data_has_no_confirmed_price_so_there_is_no_block(self):
-        from user_jobs import housing_compare
-        self.assertIsNone(housing_compare.lines("ru"))
-        self.assertEqual(housing_compare.text("ru"), "")
-        self.assertNotIn("Сколько это стоит у других", housing_payment.tiers_text(FREE, "ru"))
-        self.assertIsNone(self.info_compare())
+        return housing_compare.lines(lang, now or self.NOW)
 
     def info_compare(self):
         from site_bridge import pay
-        with mock.patch.object(housing_payment, "enabled", return_value=True),                 mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0),                 mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
+        with mock.patch.object(housing_payment, "enabled", return_value=True), \
+                mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0), \
+                mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
             return pay.info(FREE, "ru", {})["compare"]
 
-    def test_a_confirmed_price_gives_the_lines_the_date_and_the_real_number_of_portals(self):
-        self.data()
-        b = self.block()
-        self.assertEqual(b["lines"][0], "Portal A: от 20 € в месяц (только одна площадка)")
-        self.assertEqual(len(b["lines"]), 2)                                  # Portal B без цены не показан
+    def test_the_shipped_data_renders_exactly_the_agreed_russian_text(self):
         from user_handlers import housing_monitor
-        self.assertEqual(b["lines"][1], "Наш бот: от 5 € в месяц, %d площадок сразу" % len(housing_monitor.AVAILABLE_SOURCE_KEYS))
-        self.assertEqual(b["note"], "цены площадок на 09.12.2026")
-        self.assertIn("Portal A", housing_payment.tiers_text(FREE, "ru"))
-        self.assertEqual(self.info_compare()["note"], "цены площадок на 09.12.2026")
+        n = len(housing_monitor.AVAILABLE_SOURCE_KEYS)
+        b = self.block()
+        self.assertEqual(b["lines"], [
+            "ImmoScout24 Suchen+: от 12,99 € в месяц при оплате за год, 29,99 € в месяц при оплате на 3 месяца. Только одна площадка.",
+            "WG-Gesucht Plus: от 13,90 € в месяц при оплате за год, 20,90 € за один месяц. Только одна площадка.",
+            "Наш бот: от 5 € в месяц, при оплате за год 3,50 € в месяц. %d площадок сразу." % n])
+        self.assertEqual(b["note"], "Цены площадок на декабрь 2026 года: WG-Gesucht по официальной странице, ImmoScout24 по независимым обзорам; "
+                                    "точную цену площадка показывает при оформлении.")
+        text = housing_payment.tiers_text(FREE, "ru")
+        self.assertNotIn("Immowelt", text)
+        self.assertNotIn("Kleinanzeigen", text)
+        self.assertEqual(self.info_compare()["lines"], b["lines"])
 
-    def test_all_languages(self):
-        self.data()
-        self.assertIn("ab 20 €", self.block("de")["lines"][0])
-        self.assertIn("від 20 €", self.block("uk")["lines"][0])
-        self.assertIn("Portale gleichzeitig", self.block("de")["lines"][1])
+    def test_every_portal_row_has_source_date_and_reliability(self):
+        import json
+        from user_jobs import housing_compare
+        with open(housing_compare.PACKED, encoding="utf-8") as fh:
+            rows = json.load(fh)["portals"]
+        self.assertEqual([r["name"] for r in rows], ["ImmoScout24 Suchen+", "WG-Gesucht Plus"])
+        for r in rows:
+            self.assertTrue(r["source"] and r["checked"] and r["reliability"] in ("high", "medium", "low") and r["source_kind"] in ("official", "reviews"))
 
-    def test_no_date_no_price_or_a_junk_price_means_no_block(self):
-        self.data(checked="")
-        self.assertIsNone(self.block())
+    def test_our_year_price_is_computed_from_the_tier_settings(self):
+        with mock.patch.dict(os.environ, {"HOUSING_TIER_PRICE_BOT": "6", "HOUSING_TIER_DISCOUNTS": "1:0,12:50"}):
+            self.assertIn("от 6 € в месяц, при оплате за год 3 € в месяц", self.block()["lines"][-1])
+        with mock.patch.dict(os.environ, {"HOUSING_TIER_DISCOUNTS": "1:0,3:20"}):          # годового срока нет: строка без годовой цены
+            self.assertNotIn("за год", self.block()["lines"][-1])
+
+    def test_all_languages_use_the_german_number_format(self):
+        self.assertIn("ab 12,99 € im Monat bei Zahlung für ein Jahr", self.block("de")["lines"][0])
+        self.assertIn("від 12,99 € на місяць при оплаті за рік", self.block("uk")["lines"][0])
+        self.assertIn("3,50 €", self.block("de")["lines"][-1])
+        self.assertIn("Dezember 2026", self.block("de")["note"])
+        self.assertIn("грудень 2026 року", self.block("uk")["note"])
+
+    def test_a_portal_older_than_120_days_hides_itself_and_the_block_goes_with_the_last_one(self):
+        with mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE_MAX_AGE_DAYS": "120"}):
+            self.assertIsNotNone(self.block(now=datetime(2027, 4, 8)))    # 120 дней после 09.12.2026 ещё можно
+            self.assertIsNone(self.block(now=datetime(2027, 4, 9)))       # 121 день: скрыто
+        self.data(portals=[
+            {"name": "Old Plus", "eur_month": {"12": 10}, "show": [12], "source_kind": "official", "checked": "01.06.2026"},
+            {"name": "New Plus", "eur_month": {"12": 11}, "show": [12], "source_kind": "official", "checked": "09.12.2026"}])
+        os.environ["HOUSING_TIER_COMPARE_MAX_AGE_DAYS"] = "120"
+        self.addCleanup(os.environ.pop, "HOUSING_TIER_COMPARE_MAX_AGE_DAYS", None)
+        names = [l for l in self.block()["lines"] if "Plus" in l]
+        self.assertEqual(len(names), 1)
+        self.assertIn("New Plus", names[0])
+
+    def test_a_missing_bad_or_junk_price_or_date_drops_the_portal(self):
         for bad in (None, 0, -5, True, "20", []):
-            self.data(portals=[{"name": "P", "eur_month": {"1": bad}}])
+            self.data(portals=[{"name": "P", "eur_month": {"12": bad}, "show": [12], "checked": "09.12.2026"}])
             self.assertIsNone(self.block(), bad)
+        self.data(portals=[{"name": "P", "eur_month": {"12": 10}, "show": [12], "checked": ""}])
+        self.assertIsNone(self.block())
+        self.data(portals=[{"name": "P", "eur_month": {"12": 10}, "show": [12, 3], "checked": "09.12.2026"}])      # цена срока 3 не подтверждена
+        self.assertIsNone(self.block())
 
     def test_the_switch_and_a_broken_file(self):
-        self.data()
         with mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE": "0"}):
             self.assertIsNone(self.block())
             self.assertEqual(housing_compare_text(), "")
         with open(os.path.join(self.dir, "c.json"), "w") as fh:
             fh.write("{not json")
-        self.assertIsNone(self.block())       # битый файл: падаем на упакованный, в нём цен нет
+        with mock.patch.dict(os.environ, {"HOUSING_TIER_COMPARE_FILE": os.path.join(self.dir, "c.json")}):
+            self.assertIsNotNone(self.block())      # битый файл: берётся упакованный
 
-    def test_tiers_off_the_site_gets_no_compare_key_value(self):
-        self.data()
+    def test_tiers_off_the_site_gets_no_compare(self):
         with mock.patch.dict(os.environ, {"HOUSING_TIERS": "0"}):
             self.assertIsNone(self.info_compare())
 
     def test_the_site_cash_note_is_in_the_requested_language(self):
         from site_bridge import pay
         for lang, word in (("ru", "Нет украинской карты"), ("de", "Keine ukrainische Karte"), ("uk", "Немає української карти")):
-            with mock.patch.object(housing_payment, "enabled", return_value=True),                     mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0),                     mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
+            with mock.patch.object(housing_payment, "enabled", return_value=True), \
+                    mock.patch.object(housing_payment, "eur_uah_rate", return_value=50.0), \
+                    mock.patch.object(housing_payment, "ADMIN_ID", ADMIN):
                 self.assertIn(word, pay.info(FREE, lang, {})["cash_note"])
 
 

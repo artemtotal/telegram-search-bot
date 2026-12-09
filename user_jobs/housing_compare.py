@@ -1,12 +1,15 @@
-"""Блок сравнения на экране тарифов: сколько стоит платный доступ для ищущих жильё на других площадках и сколько у нас.
+"""Блок сравнения на экране тарифов: цены платного доступа для ищущих жильё на других площадках и наши.
 
-Цифры только настоящие, из официальных страниц цен (user_jobs/housing_compare.json или config/housing_compare.json в томе бота,
-env HOUSING_TIER_COMPARE_FILE). Нет подтверждённой цены (null) - у этой площадки строки нет; нет ни одной цены или нет даты -
-блока нет совсем. Выключатель HOUSING_TIER_COMPARE (по умолчанию 1; 0 - блока нет). Без уничижительных слов о площадках.
+Данные: user_jobs/housing_compare.json (или config/housing_compare.json в томе бота, или файл из HOUSING_TIER_COMPARE_FILE).
+У каждой площадки есть источник, дата проверки и надёжность. Цены только настоящие: нет цены или она не число - площадки нет;
+дата проверки старше 120 дней (HOUSING_TIER_COMPARE_MAX_AGE_DAYS) - площадка скрывается сама; нет площадок - блока нет совсем.
+Выключатель HOUSING_TIER_COMPARE (по умолчанию 1; 0 - блока нет). Числа в немецком формате (запятая). Наши цены считаются из
+настроек тарифов (housing_tiers), не зашиты.
 """
 
 import json
 import os
+from datetime import datetime
 from typing import Dict, List, Optional
 
 import i18n
@@ -14,6 +17,8 @@ import i18n
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKED = os.path.join(HERE, "housing_compare.json")
 VOLUME = os.path.join(os.path.dirname(HERE), "config", "housing_compare.json")
+MAX_AGE_DAYS = 120
+SHOWN_TERMS = (1, 3, 6, 12)
 
 
 def _paths() -> List[str]:
@@ -33,22 +38,33 @@ def load() -> Dict:
     return {}
 
 
-def _lowest(portal: Dict) -> Optional[float]:
-    prices = []
-    for value in (portal.get("eur_month") or {}).values():
-        if isinstance(value, bool):
-            continue
-        if isinstance(value, (int, float)) and value > 0:
-            prices.append(float(value))
-    return min(prices) if prices else None
-
-
-def _fmt(value: float) -> str:
-    return str(int(value)) if float(value).is_integer() else ("%.2f" % value).rstrip("0").rstrip(".")
-
-
 def enabled() -> bool:
     return (os.getenv("HOUSING_TIER_COMPARE", "1") or "1").strip() != "0"
+
+
+def max_age_days() -> int:
+    try:
+        return max(1, int(os.getenv("HOUSING_TIER_COMPARE_MAX_AGE_DAYS", "") or MAX_AGE_DAYS))
+    except ValueError:
+        return MAX_AGE_DAYS
+
+
+def fmt(value: float) -> str:
+    """Немецкий формат: 5, 3,50, 12,99, 13,90."""
+    return str(int(value)) if float(value).is_integer() else ("%.2f" % value).replace(".", ",")
+
+
+def _price(value) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(value)
+
+
+def _checked(raw) -> Optional[datetime]:
+    try:
+        return datetime.strptime(str(raw or "").strip(), "%d.%m.%Y")
+    except ValueError:
+        return None
 
 
 def portal_count() -> int:
@@ -57,27 +73,68 @@ def portal_count() -> int:
     return len(housing_monitor.AVAILABLE_SOURCE_KEYS)
 
 
-def lines(lang: str) -> Optional[Dict]:
-    """{"lines": [...], "note": "цены площадок на ДД.ММ.ГГГГ"} или None, если показывать нечего."""
+def fresh_portals(now: Optional[datetime] = None) -> List[Dict]:
+    """Площадки с подтверждёнными ценами по всем показываемым срокам и свежей датой проверки."""
+    now = now or datetime.utcnow()
+    result = []
+    for portal in load().get("portals") or []:
+        if not isinstance(portal, dict) or not portal.get("name"):
+            continue
+        checked = _checked(portal.get("checked"))
+        if checked is None or (now - checked).days > max_age_days():
+            continue
+        prices = portal.get("eur_month") or {}
+        shown = [m for m in (portal.get("show") or []) if m in SHOWN_TERMS]
+        values = [(m, _price(prices.get(str(m)))) for m in shown]
+        if len(values) < 1 or any(p is None for _, p in values):
+            continue
+        result.append(dict(portal, _checked=checked, _values=values))
+    return result
+
+
+def _line(portal: Dict, lang: str) -> str:
+    values = portal["_values"]
+    first_m, first_p = values[0]
+    parts = [i18n.t("tier.compare.first", lang, p=fmt(first_p)) if first_m == 12
+             else i18n.t("tier.compare.p%d" % first_m, lang, p=fmt(first_p))]
+    for months, price in values[1:]:
+        parts.append(i18n.t("tier.compare.p%d" % months, lang, p=fmt(price)))
+    return i18n.t("tier.compare.other", lang, name=portal["name"], parts=", ".join(parts))
+
+
+def _ours(lang: str) -> str:
+    from user_jobs import housing_tiers as ht
+
+    low = ht.tier_price(ht.BOT)
+    year = ht.amount_eur(ht.BOT, 12) / 12.0 if 12 in ht.terms() else None
+    key = "tier.compare.ours" if year is not None and year < low else "tier.compare.ours_flat"
+    return i18n.t(key, lang, eur=fmt(low), year=fmt(round(year, 2)) if year is not None else "", n=portal_count())
+
+
+def _note(portals: List[Dict], lang: str) -> str:
+    latest = max(p["_checked"] for p in portals)
+    portals = sorted(portals, key=lambda p: p.get("source_kind") != "official")      # сначала те, что по официальной странице
+    months = i18n.t("tier.compare.months", lang).split("|")
+    kinds = ", ".join(
+        "%s %s" % (p["name"].split(" ")[0], i18n.t("tier.compare.src." + ("official" if p.get("source_kind") == "official" else "reviews"), lang))
+        for p in portals
+    )
+    return i18n.t("tier.compare.note", lang, month=months[latest.month - 1], year=latest.year, kinds=kinds)
+
+
+def lines(lang: str, now: Optional[datetime] = None) -> Optional[Dict]:
+    """{"title", "lines": [...], "note"} или None, если показывать нечего."""
     if not enabled():
         return None
-    data = load()
-    checked = str(data.get("checked") or "").strip()
-    rows = []
-    for portal in data.get("portals") or []:
-        low = _lowest(portal)
-        if low is not None and portal.get("name"):
-            rows.append(i18n.t("tier.compare.other", lang, name=portal["name"], eur=_fmt(low)))
-    if not rows or not checked:
+    portals = fresh_portals(now)
+    if not portals:
         return None
-    from user_jobs import housing_tiers
-
-    rows.append(i18n.t("tier.compare.ours", lang, eur=housing_tiers.tier_price(housing_tiers.BOT), n=portal_count()))
-    return {"title": i18n.t("tier.compare.title", lang), "lines": rows, "note": i18n.t("tier.compare.note", lang, date=checked)}
+    rows = [_line(p, lang) for p in portals] + [_ours(lang)]
+    return {"title": i18n.t("tier.compare.title", lang), "lines": rows, "note": _note(portals, lang)}
 
 
-def text(lang: str) -> str:
-    block = lines(lang)
+def text(lang: str, now: Optional[datetime] = None) -> str:
+    block = lines(lang, now)
     if not block:
         return ""
     return "\n\n<b>%s</b>\n%s\n<i>%s</i>" % (block["title"], "\n".join("▫️ " + line for line in block["lines"]), block["note"])

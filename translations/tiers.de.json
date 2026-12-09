@@ -102,8 +102,16 @@
  "housing.free.footer.ended": "⏱ Die kostenlose Version gibt es nicht mehr. Tarife ab {price} € im Monat (Knopf im Menü „Wohnen“).",
  "housing.faq.text.ended": "❓ <b>Hilfe und häufige Fragen</b>\n\n<b>Was macht dieser Bereich?</b>\nÜberwacht gleichzeitig 10 Wohnungsportale in Potsdam (Immowelt, ImmoScout24, ProPotsdam, SEMMELHAACK, SCHOBA, ImmoTeam/alpha, Kleinanzeigen, locals®, Karl Marx, Vonovia) und schickt Ihnen eine Benachrichtigung, sobald eine Wohnung nach Ihren Kriterien erscheint — Sie müssen selbst nichts prüfen.\n\n<b>Wie funktioniert ein Filter?</b>\nSie geben Zimmer, Fläche und Preis an (wo möglich — auch den Stadtteil). Der Bot sucht nach diesen Kriterien gleichzeitig auf allen gewählten Portalen. Sie können mehrere Filter mit unterschiedlichen Kriterien anlegen — zum Beispiel einen engeren und einen breiteren als Reserve.\n\n<b>Warum wird der Preis manchmal zweimal abgefragt?</b>\nDie Portale berechnen die Miete unterschiedlich: die meisten zeigen die <b>Kaltmiete</b> (ohne Nebenkosten) — das ist eine gemeinsame Frage. ProPotsdam zeigt die volle <b>Gesamtmiete</b>, Karl Marx die <b>Warmmiete</b> (mit Nebenkosten), und bei Kleinanzeigen ist der Preis gar nicht eindeutig gekennzeichnet. Das sind inhaltlich unterschiedliche Zahlen, daher auch getrennte Fragen — so rechnet der Filter für jedes Portal richtig.\n\n<b>Was bedeuten die Schaltflächen „letzte Stunde/24 Stunden“ nach dem Anlegen eines Filters?</b>\nDirekt nach dem Anlegen merkt sich der Bot die bereits vorhandenen Wohnungen still, um Sie nicht mit dem gesamten Archiv zu überfluten. Falls Sie trotzdem sehen möchten, was kürzlich erschienen ist — dafür gibt es diese beiden Schaltflächen.\n\n<b>Wie ändere oder deaktiviere ich einen Filter?</b>\n„{btn_self_manage}“ im Hauptmenü — dort können Sie einen Filter pausieren, die Kriterien bearbeiten oder ihn ganz löschen.\n\n<b>Was kostet das?</b>\nDie kostenlose Version gibt es nicht mehr. Bot 5 € im Monat: Wohnungen sofort im Bot. Plus 10 €: zusätzlich Website mit Fotos, „Ich habe mich beworben“, bis zu drei Suchen, Brief an den Vermieter. Max 15 €: zusätzlich Abo für zwei, Bewerbungsmappe, Übersetzung der Vermieter-Antwort, Betrugsprüfung der Anzeige. Für 3, 6 und 12 Monate günstiger (−20, −25 und −30 %). Knopf „{btn_request_access}“.\n\n<b>Etwas funktioniert nicht oder Sie haben eine Frage?</b>\nSchreiben Sie direkt an den Administrator.",
  "tier.guest.shared_title": "👥 <b>Gemeinsame Suchen (aus dem Abo für zwei)</b>\nDas sind die Suchen des Abo-Inhabers: Sie können sie sehen, aber nicht ändern. Die Wohnungen dazu gehen an den Inhaber.",
- "tier.compare.title": "Was es woanders kostet",
- "tier.compare.other": "{name}: ab {eur} € im Monat (nur ein Portal)",
- "tier.compare.ours": "Unser Bot: ab {eur} € im Monat, {n} Portale gleichzeitig",
- "tier.compare.note": "Preise der Portale am {date}"
+ "tier.compare.first": "ab {p} € im Monat bei Zahlung für ein Jahr",
+ "tier.compare.p1": "{p} € für einen Monat",
+ "tier.compare.p3": "{p} € im Monat bei Zahlung für 3 Monate",
+ "tier.compare.p6": "{p} € im Monat bei Zahlung für 6 Monate",
+ "tier.compare.other": "{name}: {parts}. Nur ein Portal.",
+ "tier.compare.ours": "Unser Bot: ab {eur} € im Monat, bei Zahlung für ein Jahr {year} € im Monat. {n} Portale gleichzeitig.",
+ "tier.compare.ours_flat": "Unser Bot: ab {eur} € im Monat. {n} Portale gleichzeitig.",
+ "tier.compare.months": "Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember",
+ "tier.compare.src.official": "laut offizieller Seite",
+ "tier.compare.src.reviews": "laut unabhängigen Tests",
+ "tier.compare.note": "Preise der Portale im {month} {year}: {kinds}; den genauen Preis zeigt das Portal bei der Buchung.",
+ "tier.compare.title": "Was es kostet"
 }
