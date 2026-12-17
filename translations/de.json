@@ -838,5 +838,11 @@
   "housing.mappe.doc.unknown": "📄 <b>Einkommensnachweis</b>\nWenn Sie arbeiten — die letzten 3 Gehaltsabrechnungen vom Arbeitgeber. Wenn Sie Leistungen vom Jobcenter bekommen — Bescheid und Mietübernahmebescheinigung.",
   "housing.mappe.doc.id": "🪪 <b>Ausweisdokument</b>\nKopie von Pass oder Personalausweis, falls vorhanden auch vom Aufenthaltstitel. Auf der Kopie darf die Dokumentennummer geschwärzt werden.",
   "housing.mappe.doc.schufa": "📊 <b>SCHUFA</b>\nBonitätsAuskunft. Online bestellbar auf meineschufa.de — am besten rechtzeitig.",
-  "housing.mappe.doc.debts": "🏠 <b>Mietschuldenfreiheitsbescheinigung</b>\nBestätigung des jetzigen Vermieters, dass keine Mietschulden bestehen. Bitten Sie ihn darum."
+  "housing.mappe.doc.debts": "🏠 <b>Mietschuldenfreiheitsbescheinigung</b>\nBestätigung des jetzigen Vermieters, dass keine Mietschulden bestehen. Bitten Sie ihn darum.",
+  "dpcab.admin.login_needed": "🔑 <b>DP Document: Anmeldung nötig</b>\n\nSeit 16.12. läuft die Terminbuchung für Berlin nur noch über das Konto okk.pasport.org.ua. Wenn Sie kurz Zeit und das Handy zur Hand haben, tippen Sie auf „Link anfordern“: nach etwa einer Minute erscheint hier die Anmeldung über monobank. Nach der Bestätigung speichere ich nur Abbilder des Kontos; freie Plätze prüfe ich noch nicht und schicke den Abonnenten nichts.",
+  "dpcab.admin.login_reminder": "🔑 <b>Erinnerung: DP Document, Anmeldung nötig</b>\n\nWenn Sie kurz Zeit und das Handy zur Hand haben, tippen Sie auf „Link anfordern“: nach etwa einer Minute erscheint hier die Anmeldung über monobank.",
+  "dpcab.admin.login_link": "🔑 <b>Anmeldung im DP-Document-Konto</b>\n\nTippen Sie auf dem Handy auf die Schaltfläche, monobank öffnet sich — bestätigen Sie die Anmeldung. Der Link gilt wenige Minuten; meldet monobank „Anfrage veraltet“, tippen Sie auf „Neuer Link“.",
+  "dpcab.admin.login_done": "✅ Anmeldung im DP-Document-Konto bestätigt. Ich speichere die Seiten der Berlin-Buchung.",
+  "dpcab.admin.login_failed": "⚠️ <b>DP Document: monobank nicht erreicht</b>\n\nGrund: {reason}\n\nBitte noch einmal versuchen.",
+  "dpcab.admin.link_coming": "⏳ Ich bereite den Link für monobank vor (DP Document)… Meist bis zu einer Minute."
 }

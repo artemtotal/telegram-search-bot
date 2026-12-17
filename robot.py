@@ -22,6 +22,7 @@ from user_handlers import (
     faq_admin,
     equeue_monitor,
     equeue_receiver,
+    dp_cabinet_login,
     econsul_monitor,
     housing_monitor,
     housing_card,
@@ -294,6 +295,7 @@ dispatcher.add_handler(equeue_monitor.callback_handler)
 dispatcher.add_handler(equeue_monitor.stats_handler)
 dispatcher.add_handler(econsul_monitor.command_handler)
 dispatcher.add_handler(econsul_monitor.callback_handler)
+dispatcher.add_handler(dp_cabinet_login.callback_handler)
 dispatcher.add_handler(support.command_handler)
 dispatcher.add_handler(support.callback_handler)
 dispatcher.add_handler(housing_monitor.command_handler)
