@@ -81,6 +81,9 @@ services:
       - EQUEUE_RECEIVER_PORT=5011
       # e-Consul (посольство в Берліні): розрахунок звірено з сайтом 29.09.2026;
       # ECONSUL_PUBLIC=0 знову сховає меню для всіх, крім ADMIN_ID і переліку.
+      # 17.12.2026: ДП «Документ» і посольство у боті вимкнено (рішення Артёма). Повернути: DP_DOCUMENT_ENABLED=1 / ECONSUL_ENABLED=1 у .env і запустити роботи dp-runner/econsul.
+      - DP_DOCUMENT_ENABLED=${DP_DOCUMENT_ENABLED:-0}
+      - ECONSUL_ENABLED=${ECONSUL_ENABLED:-0}
       - ECONSUL_PUBLIC=${ECONSUL_PUBLIC:-1}
       - ECONSUL_ALLOWED_USER_IDS=${ECONSUL_ALLOWED_USER_IDS:-}
       - HOUSING_RECEIVER_PORT=5012

@@ -90,7 +90,7 @@ def _eq_check(user_id: int, lang: str):
     from user_handlers import equeue_monitor as eq
 
     if not eq.is_allowed(user_id):
-        raise Refuse("not_allowed", i18n.t("equeue.not_allowed", lang))
+        raise Refuse("not_allowed", _plain(i18n.t(eq.not_allowed_key(), lang)))
     return eq
 
 
@@ -180,7 +180,7 @@ def _ec_check(user_id: int, lang: str):
     from user_handlers import econsul_monitor as ec
 
     if not ec.is_allowed(user_id):
-        raise Refuse("not_allowed", i18n.t("econsul.not_allowed", lang))
+        raise Refuse("not_allowed", _plain(i18n.t(ec.not_allowed_key(), lang)))
     return ec
 
 
@@ -396,6 +396,8 @@ def overview(user_id, lang, params):
     if out["equeue"]["allowed"]:
         out["equeue"]["subscribed"] = bool(eq._is_active(user_id))
         out["equeue"]["status"] = _eq_status_code()[0]
+    else:
+        out["equeue"]["message"] = _plain(i18n.t(eq.not_allowed_key(), lang))
     if out["econsul"]["allowed"]:
         session = DBSession()
         try:
@@ -407,5 +409,5 @@ def overview(user_id, lang, params):
         finally:
             session.close()
     else:
-        out["econsul"]["message"] = i18n.t("econsul.not_allowed", lang)
+        out["econsul"]["message"] = _plain(i18n.t(ec.not_allowed_key(), lang))
     return out

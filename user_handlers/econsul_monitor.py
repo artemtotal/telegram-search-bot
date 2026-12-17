@@ -46,6 +46,8 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or 0)
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
 # Поки розрахунок не звірено з сайтом, меню бачать тільки адмін і перелічені ID.
 PUBLIC = os.getenv("ECONSUL_PUBLIC", "0") == "1"
+# 17.12.2026: посольство (e-Consul) у боті вимкнено. Повернути: ECONSUL_ENABLED=1.
+ENABLED = os.getenv("ECONSUL_ENABLED", "1") != "0"
 ADMIN_ALERT_COOLDOWN = timedelta(hours=3)
 # Перевірка йде кілька разів на день лише в будні (вхід треба підтверджувати),
 # тож і нічна, і вихідна пауза - норма; «застаріло» - лише після кількох днів.
@@ -92,9 +94,31 @@ def _allowed_user_ids() -> set:
 
 
 def is_allowed(user_id: Optional[int]) -> bool:
-    if not user_id:
+    if not user_id or not ENABLED:
         return False
     return PUBLIC or user_id in _allowed_user_ids()
+
+
+def not_allowed_key() -> str:
+    return "econsul.not_allowed" if ENABLED else "econsul.disabled"
+
+
+def reply_disabled(update: Update, context: CallbackContext) -> None:
+    """Стара кнопка/команда після вимкнення: коротка відповідь мовою людини."""
+    user = update.effective_user
+    lang = i18n.get_lang(user.id) if user else "uk"
+    text = i18n.t("econsul.disabled", lang)
+    query = update.callback_query
+    if query is not None:
+        try:
+            query.answer()
+        except Exception:
+            logger.exception("Could not answer the old callback")
+        chat_id = query.message.chat_id if query.message else (user.id if user else None)
+        if chat_id is not None:
+            context.bot.send_message(chat_id, text, parse_mode="HTML", disable_web_page_preview=True)
+    elif update.effective_message is not None:
+        update.effective_message.reply_text(text, parse_mode="HTML", disable_web_page_preview=True)
 
 
 def private_home_rows(user_id: Optional[int]) -> Iterable[list]:
@@ -304,6 +328,8 @@ def schedule_job(context) -> None:
     """Раз на пів години: розклад перевірок за кількістю підписників.
     Надсилає приймачу check-Wohnung лише зміни (і раз після старту бота)."""
     global _pushed_hours
+    if not ENABLED:
+        return
     hours = wanted_hours(active_people())
     if hours != _pushed_hours and push_schedule(hours):
         logger.info("e-Consul schedule set to %s", hours)
@@ -532,6 +558,8 @@ def _record_snapshot(session, services: List[dict], now: datetime) -> None:
 def handle_browser_result(bot, payload: Dict[str, object]) -> Dict[str, object]:
     if payload.get("source") != SOURCE:
         return {"ok": False, "error": "unsupported source"}
+    if not ENABLED:
+        return {"ok": True, "ignored": "econsul_disabled"}
     status = str(payload.get("status") or "unknown")
     reason = str(payload.get("reason") or "")
     now = utc_now()
@@ -841,6 +869,9 @@ def _edit(query, text: str, keyboard: InlineKeyboardMarkup) -> None:
 def show_menu(update: Update, context: CallbackContext, edit: bool = False, prefix: str = "") -> None:
     user = update.effective_user
     lang = i18n.get_lang(user.id) if user else "uk"
+    if not ENABLED:
+        reply_disabled(update, context)
+        return
     if not user or not is_allowed(user.id):
         text = i18n.t("econsul.not_allowed", lang)
         if edit and update.callback_query:
@@ -863,6 +894,9 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
         return
     user = query.from_user
     lang = i18n.get_lang(user.id)
+    if not ENABLED:
+        reply_disabled(update, context)
+        return
     if not is_allowed(user.id):
         query.answer(i18n.t("econsul.not_allowed", lang), show_alert=True)
         return

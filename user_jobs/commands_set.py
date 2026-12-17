@@ -8,20 +8,29 @@ from utils import get_text_func
 _ = get_text_func()
 logger = logging.getLogger(__name__)
 
+def _off_commands():
+    """ДП Документ і посольство: у списку команд лише поки ввімкнені (17.12.2026 вимкнено)."""
+    from user_handlers import econsul_monitor, equeue_monitor
+    rows = []
+    if equeue_monitor.ENABLED:
+        rows.append(('dps_document', 'перевірка термінів ДП Документ'))
+    if econsul_monitor.ENABLED:
+        rows.append(('embassy', 'терміни посольства в Берліні (e-Consul)'))
+    return rows
+
+
 def set_bot_commands(context: telegram.ext.CallbackContext):
     private_commands = [
         ('start', 'головне меню'),
         ('anonymous', 'поставити анонімне запитання'),
-        ('dps_document', 'перевірка термінів ДП Документ'),
-        ('embassy', 'терміни посольства в Берліні (e-Consul)'),
+        *_off_commands(),
         ('housing', 'моніторинг житла'),
         ('masters', 'контакти майстрів і послуг'),
     ]
     commands = [
         ('start', _('start bot in current group ( userbot mode need `start <group_id>`)')),
         ('anonymous', 'поставити анонімне запитання'),
-        ('dps_document', 'перевірка термінів ДП Документ'),
-        ('embassy', 'терміни посольства в Берліні (e-Consul)'),
+        *_off_commands(),
         ('housing', 'моніторинг житла'),
         ('masters', 'контакти майстрів і послуг'),
         ('help', 'довідка про команди бота'),

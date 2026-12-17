@@ -27,6 +27,8 @@ from database import DBSession, EqueueAvailableSighting, EqueueCheckLog, EqueueS
 logger = logging.getLogger(__name__)
 
 SERVICE_KEY = "dp_document_berlin"
+# 17.12.2026: ДП «Документ» у боті вимкнено (запис через кабінет okk.pasport.org.ua). Повернути: DP_DOCUMENT_ENABLED=1.
+ENABLED = os.getenv("DP_DOCUMENT_ENABLED", "1") != "0"
 SERVICE_TITLE = "ДП Документ у Берліні"
 SERVICE_URL = os.getenv(
     "PASSPORT_EQUEUE_URL",
@@ -92,7 +94,29 @@ def _allowed_user_ids() -> set:
 
 
 def is_allowed(user_id: Optional[int]) -> bool:
-    return bool(user_id)
+    return ENABLED and bool(user_id)
+
+
+def not_allowed_key() -> str:
+    return "equeue.not_allowed" if ENABLED else "equeue.disabled"
+
+
+def reply_disabled(update: Update, context: CallbackContext) -> None:
+    """Стара кнопка/команда після вимкнення: коротка відповідь мовою людини (з посиланням на кабінет)."""
+    user = update.effective_user
+    lang = i18n.get_lang(user.id) if user else "uk"
+    text = i18n.t("equeue.disabled", lang)
+    query = update.callback_query
+    if query is not None:
+        try:
+            query.answer()
+        except Exception:
+            logger.exception("Could not answer the old callback")
+        chat_id = query.message.chat_id if query.message else (user.id if user else None)
+        if chat_id is not None:
+            context.bot.send_message(chat_id, text, parse_mode="HTML", disable_web_page_preview=True)
+    elif update.effective_message is not None:
+        update.effective_message.reply_text(text, parse_mode="HTML", disable_web_page_preview=True)
 
 
 def private_home_rows(user_id: Optional[int]) -> Iterable[list]:
@@ -269,6 +293,9 @@ def _render_menu(active: bool, user_id: Optional[int] = None, prefix: str = "", 
 
 def show_menu(update: Update, context: CallbackContext, edit: bool = False, prefix: str = "") -> None:
     user = update.effective_user
+    if not ENABLED:
+        reply_disabled(update, context)
+        return
     if not user or not is_allowed(user.id):
         text = i18n.t("equeue.not_allowed", i18n.get_lang(user.id) if user else "uk")
         if edit and update.callback_query:
@@ -755,6 +782,8 @@ def _log_check(status: str, reason: str, text: str, subscribers: int, notified: 
 def handle_browser_result(bot, payload: Dict[str, object]) -> Dict[str, object]:
     if payload.get("source") != SERVICE_KEY:
         return {"ok": False, "error": "unsupported source"}
+    if not ENABLED:
+        return {"ok": True, "ignored": "dp_document_disabled"}
     manual_chat = _pending_manual_checks.pop(str(payload.get("request_id") or ""), None)
     response = _handle_browser_result(bot, payload, quiet_admin=manual_chat is not None)
     if manual_chat is not None:
@@ -812,7 +841,7 @@ def _handle_browser_result(bot, payload: Dict[str, object], quiet_admin: bool = 
 
 
 def check_job(context: CallbackContext) -> None:
-    if BROWSER_ONLY:
+    if not ENABLED or BROWSER_ONLY:
         return
     result = check_equeue_availability()
     status = str(result.get("status") or "unknown")
@@ -1003,7 +1032,7 @@ def stats_command(update: Update, context: CallbackContext) -> None:
 
 def report_job(context: CallbackContext) -> None:
     """Звіт тестових тижнів сам приходить адміну на 7-й і 14-й день журналу."""
-    if not ADMIN_ID:
+    if not ENABLED or not ADMIN_ID:
         return
     session = DBSession()
     try:
@@ -1035,6 +1064,9 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
         return
     user = query.from_user
     lang = i18n.get_lang(user.id)
+    if not ENABLED:
+        reply_disabled(update, context)
+        return
     if not is_allowed(user.id):
         query.answer(i18n.t("equeue.no_access", lang), show_alert=True)
         return

@@ -499,10 +499,10 @@ def handle_private_text(update: Update, context: CallbackContext) -> None:
         if _is_button(text, "feedback", lang):
             start_feedback(update, context)
             return
-        if _is_button(text, "equeue", lang) and equeue_monitor.is_allowed(user_id):
+        if _is_button(text, "equeue", lang) and (equeue_monitor.is_allowed(user_id) or not equeue_monitor.ENABLED):
             equeue_monitor.show_menu(update, context)
             return
-        if _is_button(text, "econsul", lang) and econsul_monitor.is_allowed(user_id):
+        if _is_button(text, "econsul", lang) and (econsul_monitor.is_allowed(user_id) or not econsul_monitor.ENABLED):
             econsul_monitor.show_menu(update, context)
             return
         if _is_button(text, "housing", lang):
