@@ -109,3 +109,16 @@ class EnabledByDefaultInCodeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoSubscriberPromiseTests(unittest.TestCase):
+    """17.12.2026: официальная страница обещает SMS/Viber лишь после записи, а не о свободных местах."""
+
+    def test_texts_do_not_promise_free_place_alerts(self):
+        import i18n
+        for lang, bad in (("uk", "приходитимуть автоматичні"), ("ru", "будут приходить автоматические"),
+                          ("de", "automatische Benachrichtigungen")):
+            for key in ("equeue.disabled", "equeue.shutdown.broadcast"):
+                text = i18n.t(key, lang)
+                self.assertNotIn(bad, text)
+                self.assertIn("https://okk.pasport.org.ua", text)

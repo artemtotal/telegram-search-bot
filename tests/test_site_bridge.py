@@ -213,17 +213,16 @@ class StartParamTests(unittest.TestCase):
         return update, context
 
     def test_new_params_open_existing_screens(self):
-        for arg, target in (("equeue", "user_handlers.equeue_monitor.show_menu"), ("econsul", "user_handlers.econsul_monitor.show_menu"),
-                            ("support", "user_handlers.support.show_amounts"), ("anon", "user_handlers.anonymous_posts.show_anon_submenu")):
+        for arg, target in (("support", "user_handlers.support.show_amounts"), ("anon", "user_handlers.anonymous_posts.show_anon_submenu")):
             with mock.patch(target) as screen, mock.patch("user_handlers.anonymous_posts.show_home") as home:
                 update, context = self._run(arg)
             screen.assert_called_once_with(update, context)
             home.assert_not_called()
 
     def test_broken_screen_falls_back_to_home(self):
-        with mock.patch("user_handlers.equeue_monitor.show_menu", side_effect=RuntimeError), \
+        with mock.patch("user_handlers.support.show_amounts", side_effect=RuntimeError), \
                 mock.patch("user_handlers.anonymous_posts.show_home") as home:
-            self._run("equeue")
+            self._run("support")
         home.assert_called_once()
 
     def test_old_params_still_route(self):

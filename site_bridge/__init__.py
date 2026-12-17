@@ -17,7 +17,7 @@
     внутренней сети и таких заголовков не шлёт, а всё, что пришло через Traefik/Funnel, их несёт;
   * user_id приходит ТОЛЬКО от сайта, который уже проверил подпись Telegram; бот ему верит, потому что секрет знает только сайт.
 
-Как добавить операцию: в файле своей области (housing.py, pay.py, terms.py, letter.py, misc.py)
+Как добавить операцию: в файле своей области (housing.py, pay.py, letter.py, misc.py)
 
     from site_bridge import op, Refuse
 
@@ -43,7 +43,7 @@ from typing import Callable, Dict, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 KEY_FILE = os.environ.get("BRIDGE_KEY_FILE", "/app/config/bridge.key")
-DOMAINS = ("housing", "pay", "terms", "letter", "misc")      # по файлу на область
+DOMAINS = ("housing", "pay", "letter", "misc")      # по файлу на область
 DEFAULT_MAX_BODY = 64 * 1024
 PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-server", "forwarded", "x-real-ip")
 LANGS = ("uk", "ru", "de")

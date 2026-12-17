@@ -22,7 +22,6 @@ from user_handlers import (
     faq_admin,
     equeue_monitor,
     equeue_receiver,
-    dp_cabinet_login,
     econsul_monitor,
     housing_monitor,
     housing_card,
@@ -159,10 +158,12 @@ def run_kb_builder(context=None):
 if os.getenv("KB_BUILDER_ENABLED", "1") == "1":
     job.run_repeating(run_kb_builder, interval=900, first=240)
 
-job.run_repeating(equeue_monitor.check_job, interval=900, first=90)
+if equeue_monitor.ENABLED:   # 17.12.2026: ДП «Документ» вимкнено
+    job.run_repeating(equeue_monitor.check_job, interval=900, first=90)
 job.run_repeating(join_gate.expire_job, interval=600, first=120)   # заявки, на які не відповіли за timeout_minutes
 # DP Document test weeks: the check-log report goes to the admin on day 7 and 14.
-job.run_daily(equeue_monitor.report_job, time=equeue_monitor.REPORT_TIME)
+if equeue_monitor.ENABLED:
+    job.run_daily(equeue_monitor.report_job, time=equeue_monitor.REPORT_TIME)
 if os.getenv("PROPOTSDAM_CHECK_ENABLED", "0") == "1":
     job.run_repeating(
         propotsdam_monitor.check_job,
@@ -254,7 +255,8 @@ job.run_repeating(housing_winback.winback_job, interval=1800, first=660)
 # 26.11.2026: одне нагадування тим, хто кинув оплату на екрані з карткою; ВИМКНЕНО (HOUSING_PAY_NUDGE_ENABLED=1).
 job.run_repeating(housing_pay_nudge.pay_nudge_job, interval=1800, first=690)
 # e-Consul: fewer checks (and no login prompts) when few people subscribe.
-job.run_repeating(econsul_monitor.schedule_job, interval=1800, first=60)
+if econsul_monitor.ENABLED:   # 17.12.2026: посольство вимкнено
+    job.run_repeating(econsul_monitor.schedule_job, interval=1800, first=60)
 # Free tier: Immowelt flats held back for FREE_DELAY go out from here (the
 # other sources just wait until a listing is old enough on their own scans).
 job.run_repeating(housing_receiver.send_due_immowelt, interval=300, first=420)
@@ -295,7 +297,6 @@ dispatcher.add_handler(equeue_monitor.callback_handler)
 dispatcher.add_handler(equeue_monitor.stats_handler)
 dispatcher.add_handler(econsul_monitor.command_handler)
 dispatcher.add_handler(econsul_monitor.callback_handler)
-dispatcher.add_handler(dp_cabinet_login.callback_handler)
 dispatcher.add_handler(support.command_handler)
 dispatcher.add_handler(support.callback_handler)
 dispatcher.add_handler(housing_monitor.command_handler)
@@ -348,7 +349,8 @@ def run_telethon_thread():
     loop.run_until_complete(run_telethon())
 
 if __name__ == "__main__":
-    equeue_receiver.start_receiver(updater.bot)
+    if equeue_monitor.ENABLED or econsul_monitor.ENABLED:   # приймач відчетів ДП/посольства не потрібен, поки вони вимкнені
+        equeue_receiver.start_receiver(updater.bot)
     housing_receiver.start_receiver(updater.bot)
     # Сайт підписника (етап 10): працює, лише коли задано HOUSING_WEB_URL.
     from user_handlers import housing_web
