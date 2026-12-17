@@ -91,7 +91,7 @@ class DisabledSwitchTest(unittest.TestCase):
         bot.send_message.assert_not_called()
 
     def test_strings_exist_in_all_languages(self):
-        for key in ("equeue.disabled", "econsul.disabled", "equeue.shutdown.broadcast"):
+        for key in ("equeue.disabled", "econsul.disabled", "equeue.shutdown.broadcast", "econsul.shutdown.broadcast"):
             texts = {lang: i18n.t(key, lang) for lang in i18n.SUPPORTED_LANGS}
             self.assertEqual(len(set(texts.values())), 3, key)
             for text in texts.values():
