@@ -370,6 +370,17 @@ class DailyJobTests(_Tmp):
         self.assertEqual(digest_inbox.mode(), 'old')
 
     # --- 24.12.2026, независимая проверка: беда, похожая на шум, не молчит --------------------------------
+    def test_mode_old_with_an_inbox_sends_byte_for_byte_the_same(self):
+        need = [{'key': 'access', 'kind': 'need', 'text': '💎 Доступ\n⏳ <b>x</b>'}]
+        self.run_job(need=need, broken=self.broken)
+        without = self.bot.send_message.call_args.kwargs['text']
+        self.bot.reset_mock()
+        self.set_mode('old', heartbeat_age_h=1)
+        with mock.patch.dict(os.environ, {'DIGEST_OUT_DIR': self.out}):
+            self.run_job(need=need, broken=self.broken)
+        self.assertEqual(self.bot.send_message.call_args.kwargs['text'], without)
+        self.ctx.job_queue.run_once.assert_not_called()
+
     def _one_mode_check(self):
         self.set_mode('one', heartbeat_age_h=23)
         with mock.patch.dict(os.environ, {'DIGEST_OUT_DIR': self.out}):
