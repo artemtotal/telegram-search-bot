@@ -59,9 +59,13 @@ services:
       - EMBED_BOOTSTRAP_DAYS=730
       - SEARCH_RECENT_DAYS=730
       # Chat knowledge base (31.10.2026): ChatGPT via OmniRoute reads the whole
-      # chat into cards on weekdays 09:00-17:00 only (Artem: nobody at home then).
+      # chat into cards. 23.12.2026: the bot lives on the VPS, the weekday
+      # 09-17 window (from the home PC days) made weekend messages wait until
+      # Monday; now every day 06:00-23:59 Berlin (night stays free for the
+      # 03:30 backups and the 03:40 catalogue refresh). Models: ChatGPT
+      # subscription (codex) + Gemini free key via OmniRoute, ~14 batches/week.
       - KB_BUILDER_ENABLED=1
-      - KB_WINDOW=0-4 09:00-17:00
+      - KB_WINDOW=0-6 06:00-23:59
       - KB_FAST_MODELS=codex/gpt-5.6-luna-low,gemini/gemini-3-flash-preview,cx/gpt-5.6-terra-low
       - KB_ANSWER_MODELS=codex/gpt-5.6-luna-low,codex/gpt-5.6-sol-low,gemini/gemini-3-flash-preview
       - KB_EMBED_MODEL=gemini/gemini-embedding-001
