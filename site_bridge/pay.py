@@ -415,8 +415,15 @@ def receipt(user_id, lang, params):
             b.send_document(chat_id=hp.ADMIN_ID, document=fresh("receipt." + kind), caption=caption, parse_mode="HTML",
                             reply_markup=keyboard, timeout=6)
 
+        taken = False
+        try:   # 23.12.2026: автоперевірка чека (PAY_AUTO_MODE, за замовчуванням off - як було)
+            from user_handlers import pay_autocheck
+
+            taken = pay_autocheck.take_site_receipt(b, payment, user_id, raw, caption_note, send_to_admin)
+        except Exception:
+            logger.exception("site_bridge.pay: auto check could not take the receipt of %s", user_id)
         try:
-            result = hp.submit_receipt(b, payment, user_id, caption_note, send_to_admin)
+            result = "plain" if taken else hp.submit_receipt(b, payment, user_id, caption_note, send_to_admin)
         except Exception:
             result = None
             logger.exception("site_bridge.pay: submit_receipt failed for %s", user_id)

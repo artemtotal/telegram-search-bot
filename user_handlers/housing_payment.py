@@ -740,7 +740,7 @@ def _admin_keyboard(payment: HousingPayment, user_id: int) -> InlineKeyboardMark
     ])
 
 
-def submit_receipt(bot, payment: HousingPayment, user_id: int, note: str, send_media) -> Optional[str]:
+def submit_receipt(bot, payment: HousingPayment, user_id: int, note: str, send_media, auto_line: str = "") -> Optional[str]:
     """Спільний крок «квитанцію отримано» для чату й сайту (28.11.2026, виніс із handle_receipt без змін поведінки):
     тимчасовий день, картка адміну з тими ж кнопками, статус sent. `send_media(caption, keyboard)` кладе саму квитанцію адміну
     (у чаті - copy_message, на сайті - send_photo/send_document). Повертає "provisional" (видано день миттєвих), "plain" або None,
@@ -749,6 +749,8 @@ def submit_receipt(bot, payment: HousingPayment, user_id: int, note: str, send_m
     if payment.status == "awaiting_receipt":
         provisional = _grant_provisional(payment)
     caption = _admin_caption(payment, user_id, note or "")
+    if auto_line:   # 23.12.2026: рядок автоперевірки чека (user_handlers/pay_autocheck.py)
+        caption += "\n\n" + html.escape(auto_line[:300])
     try:
         send_media(caption, _admin_keyboard(payment, user_id))
     except Exception as exc:
@@ -782,10 +784,19 @@ def handle_receipt(update: Update, context: CallbackContext) -> None:
     payment = open_payment(user.id)
     if payment is None:
         return
-    lang = i18n.get_lang(user.id)
+    from user_handlers import pay_autocheck   # 23.12.2026: PAY_AUTO_MODE=off (за замовчуванням) - як було
+
+    if pay_autocheck.take_chat_receipt(context.bot, message, user.id, payment):
+        return
+    forward_chat_receipt(context.bot, message, user.id, payment)
+
+
+def forward_chat_receipt(bot, message, user_id: int, payment: HousingPayment, auto_line: str = "") -> None:
+    """Квитанція з чату - адміну з кнопками, людині «отримано» (без змін; auto_line - рядок автоперевірки в картку)."""
+    lang = i18n.get_lang(user_id)
 
     def copy_to_admin(caption, keyboard):
-        context.bot.copy_message(
+        bot.copy_message(
             chat_id=ADMIN_ID,
             from_chat_id=message.chat_id,
             message_id=message.message_id,
@@ -794,7 +805,7 @@ def handle_receipt(update: Update, context: CallbackContext) -> None:
             reply_markup=keyboard,
         )
 
-    result = submit_receipt(context.bot, payment, user.id, message.caption or "", copy_to_admin)
+    result = submit_receipt(bot, payment, user_id, message.caption or "", copy_to_admin, auto_line=auto_line)
     if result is None:
         message.reply_text(i18n.t("housing.access.request_failed", lang))
         return

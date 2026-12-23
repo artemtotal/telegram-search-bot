@@ -38,6 +38,7 @@ from user_handlers import (
 )
 from user_handlers import housing_winback
 from user_handlers import housing_pay_nudge
+from user_handlers import pay_autocheck
 from user_handlers import masters_hint
 from user_handlers import kb_auto
 from user_handlers import housing_site
@@ -323,6 +324,7 @@ dispatcher.add_handler(housing_monitor.enable_handler)
 dispatcher.add_handler(housing_monitor.disable_handler)
 # Payment receipts (photo/PDF) - own group so msg_store and the rest still see them.
 dispatcher.add_handler(housing_payment.receipt_handler, group=3)
+pay_autocheck.install(dispatcher, job)   # 23.12.2026: автоперевірка чеків, /payauto (PAY_AUTO_MODE, за замовчуванням off)
 dispatcher.add_handler(chat_start.handler)
 # Заявки на вступ у групу: правила + питання в особисті, потім схвалення (07.11.2026, замість LOLS).
 dispatcher.add_handler(housing_leave.my_chat_member_handler)   # 07.11.2026: блок бота → вечірнє зведення
