@@ -96,6 +96,10 @@ REGION_FULL_PAGE_PAUSE = 1.5
 BACKOFF_STEPS = _backoff_steps()
 POTSDAM = "potsdam"
 EXPOSE = "expose"
+# Незалежна перевірка 23.12: Потсдам і картки (без картки квартира не розсилається) - те, за що
+# платять; їх сходинки не вище години (раніше пауза була 30 хв завжди), лише регіони - до 4 год.
+# Retry-After від сервісу все одно діє, якщо він довший.
+PRIORITY_MAX = timedelta(minutes=_env_float("IMMOSCOUT_POTSDAM_BACKOFF_MAX_MINUTES", 60))
 
 
 class RateLimited(requests.HTTPError):
@@ -136,7 +140,10 @@ def _retry_after(response) -> Optional[timedelta]:
 def _back_off(kind: str = POTSDAM, at_least: Optional[timedelta] = None) -> datetime:
     level, _ = _backoff_state(kind)
     level = min(level + 1, len(BACKOFF_STEPS))
-    pause = max(BACKOFF_STEPS[level - 1], at_least or timedelta(0))
+    step = BACKOFF_STEPS[level - 1]
+    if kind in (POTSDAM, EXPOSE):
+        step = min(step, PRIORITY_MAX)
+    pause = max(step, at_least or timedelta(0))
     until = immoscout_store.utc_now() + pause
     immoscout_store.record_status_for(f"backoff:{kind}", "backoff", listings_count=level, error=until.isoformat())
     logger.warning("ImmoScout24 %s: 429 Too Many Requests — pause %s min (step %s/%s) until %s",
@@ -374,6 +381,7 @@ def _add_details(listings: List[Dict]) -> int:
         return 0
     known = immoscout_store.keys_with_details()
     filled = 0
+    limited = False
     for listing in listings:
         if filled >= DETAILS_PER_SCAN:
             break
@@ -387,6 +395,7 @@ def _add_details(listings: List[Dict]) -> int:
             if getattr(response, "status_code", 200) == 429:
                 # 23.12.2026: раніше 429 тут лише писався в журнал, і обхід смикав ще до 40 карток.
                 _back_off(EXPOSE, _retry_after(response))
+                limited = True
                 break
             response.raise_for_status()
             details = immoscout_parser.parse_expose(response.json())
@@ -401,7 +410,9 @@ def _add_details(listings: List[Dict]) -> int:
         listing["detail_fetched"] = True
         filled += 1
         time.sleep(DETAIL_PAUSE_SECONDS)
-    if filled:
+    # Незалежна перевірка 23.12: 429 після кількох прочитаних карток раніше тут же скидав
+    # щойно поставлену паузу, і наступний обхід за 15 хв знову бив у ліміт зі сходинки 1.
+    if filled and not limited:
         _succeeded(EXPOSE)
     return filled
 

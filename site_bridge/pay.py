@@ -284,6 +284,12 @@ def create(user_id, lang, params):
     hp = _hp()
     if not hp.enabled():
         raise Refuse("unavailable", _t("paysite.unavailable", lang))
+    try:   # 23.12.2026: людина сама платить на сайті - позначку «заблокував бота» знімаємо (housing_tier)
+        from user_jobs import housing_tier
+
+        housing_tier.returned(user_id)
+    except Exception:
+        logger.exception("site_bridge.pay: could not clear the gone mark of %s", user_id)
     tier = None
     if _tiers_on():
         from user_jobs import housing_tiers as ht

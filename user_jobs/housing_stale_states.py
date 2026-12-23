@@ -12,7 +12,7 @@
   `rejected`: отказы админа — образец «когда молчать», истёкшие туда не мешаем.
 
 Раз в день перед вечерней сводкой; одна строка «истекло N» в копилку
-`admin_digest` (`HOUSING_EXPIRE_DIGEST_LINE=0` — без строки).
+`admin_digest` только с `HOUSING_EXPIRE_DIGEST_LINE=1` (по умолчанию без строки, итог в журнале).
 """
 
 import logging
@@ -37,7 +37,10 @@ def _env_float(name: str, default: float) -> float:
 
 PAY_EXPIRE_DAYS = _env_float("HOUSING_PAY_RECEIPT_EXPIRE_DAYS", 7)
 DRAFT_EXPIRE_HOURS = _env_float("KB_DRAFT_EXPIRE_HOURS", 24)
-DIGEST_LINE = os.getenv("HOUSING_EXPIRE_DIGEST_LINE", "1") == "1"
+# Независимая проверка 23.12: по умолчанию без строки. Правило Артёма того же дня - в сводке
+# только то, что требует его действия или сломалось и не прошло; «истекло» - ни то, ни другое,
+# а ветка digest-quiet-2312 показала бы его в «Сломано». Число и так в журнале («Expired: …»).
+DIGEST_LINE = os.getenv("HOUSING_EXPIRE_DIGEST_LINE", "0") == "1"
 RUN_TIME = dtime(20, 40, tzinfo=pytz.timezone("Europe/Berlin"))
 
 

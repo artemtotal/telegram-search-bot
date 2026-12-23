@@ -358,6 +358,9 @@ class ExpiryTests(_Base):
             session.close()
 
     def test_payments_waiting_for_a_receipt_expire_after_a_week_without_a_message(self):
+        line_on = mock.patch.object(housing_stale_states, "DIGEST_LINE", True)   # по умолчанию строки нет
+        line_on.start()
+        self.addCleanup(line_on.stop)
         old, fresh, sent = self._payment("awaiting_receipt", 8), self._payment("awaiting_receipt", 2), self._payment("sent", 10)
         kb_path = os.path.join(self.tmp, "kb.db")
         store = kb_common.connect(kb_path)

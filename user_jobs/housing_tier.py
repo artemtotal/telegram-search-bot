@@ -194,7 +194,11 @@ def recipient_gone(exc: BaseException) -> bool:
     from telegram.error import BadRequest, Unauthorized
 
     if isinstance(exc, Unauthorized):
-        return True
+        # 403 «Forbidden: bot was blocked…» / «…user is deactivated» - людина пішла; 401 «Unauthorized» -
+        # біда з токеном бота, а не з людиною: з 23.12 позначка живе в базі, і такий збій
+        # позначив би «пішли» всіх підряд.
+        text = str(exc).lower()
+        return "forbidden" in text or any(marker in text for marker in _GONE_MARKERS)
     return isinstance(exc, BadRequest) and any(marker in str(exc).lower() for marker in _GONE_MARKERS)
 
 
@@ -207,8 +211,19 @@ def recipient_gone(exc: BaseException) -> bool:
 # enable_gone_persistence у robot.py) список береться з housing_leave_event: остання подія
 # людини «blocked» (my_chat_member) чи «blocked_send» (помилка відправки) = не слати, доки
 # не прийде «unblocked» або вона сама не напише боту. «blocked_send» у вечірнє зведення не йде.
+# 23.12.2026 (незалежна перевірка): у базі 9 людей з останньою подією «blocked», яким потім
+# успішно пішли квартири (одна платна: 22 відправки, остання 23.12) - «unblocked» доходить
+# не завжди. Тому (1) позначка, після якої в housing_send_log є успішна відправка, не діє;
+# (2) позначка старша за HOUSING_GONE_RETRY_DAYS (14) днів знімається - одна спроба, і якщо
+# людина справді пішла, нова «blocked_send» ще на 14 днів (раніше те саме давав перезапуск).
 _GONE_USERS: Set[int] = set()
+_GONE_AT: Dict[int, datetime] = {}
+_EVER_GONE: Set[int] = set()
 GONE_KINDS = ("blocked", "blocked_send")
+try:
+    GONE_RETRY = timedelta(days=float(os.getenv("HOUSING_GONE_RETRY_DAYS", "14") or 14))
+except ValueError:
+    GONE_RETRY = timedelta(days=14)
 _gone_persist = False
 _gone_loaded = False
 
@@ -227,21 +242,43 @@ def _load_gone() -> None:
     _gone_loaded = True
     from database import HousingLeaveEvent
 
+    from sqlalchemy import func
+
     session = DBSession()
     try:
-        rows = (session.query(HousingLeaveEvent.user_id, HousingLeaveEvent.kind)
+        rows = (session.query(HousingLeaveEvent.user_id, HousingLeaveEvent.kind, HousingLeaveEvent.created_at)
                 .filter(HousingLeaveEvent.kind.in_(GONE_KINDS + ("unblocked",)))
                 .order_by(HousingLeaveEvent.created_at, HousingLeaveEvent.id).all())
+        last: Dict[int, Tuple[str, Optional[datetime]]] = {}
+        for uid, kind, at in rows:
+            last[int(uid)] = (kind, at)
+        marked = [uid for uid, (kind, _) in last.items() if uid > 0 and kind in GONE_KINDS]
+        sent_after: Dict[int, datetime] = {}
+        if marked:
+            sent_after = dict(session.query(HousingSendLog.user_id, func.max(HousingSendLog.sent_at))
+                              .filter(HousingSendLog.user_id.in_(marked)).group_by(HousingSendLog.user_id).all())
     except Exception:
         logger.exception("Could not load who blocked the bot")
         return
     finally:
         session.close()
-    last: Dict[int, str] = {}
-    for uid, kind in rows:
-        last[int(uid)] = kind
-    _GONE_USERS.update(uid for uid, kind in last.items() if uid > 0 and kind in GONE_KINDS)
-    logger.info("Blocked the bot (from housing_leave_event): %s", sum(1 for k in last.values() if k in GONE_KINDS))
+    now = utc_now()
+    reached = old = 0
+    for uid in marked:
+        at = last[uid][1]
+        last_sent = sent_after.get(uid)
+        if at is not None and last_sent is not None and last_sent > at:
+            reached += 1          # після позначки квартира дійшла: людина досяжна
+            continue
+        _EVER_GONE.add(uid)
+        if at is not None and now - at >= GONE_RETRY:
+            old += 1              # давня позначка: дати одну спробу
+            continue
+        _GONE_USERS.add(uid)
+        if at is not None:
+            _GONE_AT[uid] = at
+    logger.info("Blocked the bot (from housing_leave_event): %s; reached after the mark %s; older than %s days %s",
+                len(_GONE_USERS), reached, int(GONE_RETRY.days), old)
 
 
 def _persist_gone(user_id: int, kind: str) -> None:
@@ -266,25 +303,39 @@ def note_gone(user_id, persist: bool = True) -> None:
         return
     if user_id <= 0:          # групи й канали не чіпаємо
         return
-    _load_gone()
-    if user_id in _GONE_USERS:
+    if is_gone(user_id):
         return
     _GONE_USERS.add(user_id)
+    _GONE_AT[user_id] = utc_now()
+    _EVER_GONE.add(user_id)
     if persist and _gone_persist:
         _persist_gone(user_id, "blocked_send")
 
 
 def clear_gone(user_id) -> None:
     try:
-        _GONE_USERS.discard(int(user_id))
+        user_id = int(user_id)
     except (TypeError, ValueError):
-        pass
+        return
+    _GONE_USERS.discard(user_id)
+    _GONE_AT.pop(user_id, None)
+    _EVER_GONE.discard(user_id)
+
+
+def ever_gone(user_id) -> bool:
+    """Позначка була (зокрема давня, знята для повторної спроби). Невдала повторна спроба -
+    не новий «Заблокували бота» у вечірньому зведенні, а лише «blocked_send»."""
+    _load_gone()
+    try:
+        return int(user_id) in _EVER_GONE
+    except (TypeError, ValueError):
+        return False
 
 
 def returned(user_id) -> bool:
     """Людина сама написала боту, а була позначена: зняти позначку й записати «unblocked»,
     щоб після перезапуску її знову не вважали тою, що заблокувала. True — позначка була."""
-    if not is_gone(user_id):
+    if not is_gone(user_id) and not ever_gone(user_id):
         return False
     clear_gone(user_id)
     if _gone_persist:
@@ -295,9 +346,17 @@ def returned(user_id) -> bool:
 def is_gone(user_id) -> bool:
     _load_gone()
     try:
-        return int(user_id) in _GONE_USERS
+        user_id = int(user_id)
     except (TypeError, ValueError):
         return False
+    if user_id not in _GONE_USERS:
+        return False
+    at = _GONE_AT.get(user_id)
+    if at is not None and utc_now() - at >= GONE_RETRY:
+        _GONE_USERS.discard(user_id)      # давня позначка: одна спроба (див. GONE_RETRY)
+        _GONE_AT.pop(user_id, None)
+        return False
+    return True
 
 
 class DeliveryGate:
