@@ -49,6 +49,18 @@ def _digits(text: str) -> str:
     return re.sub(r"\D", "", text or "")
 
 
+def _name_pattern(word: str) -> str:
+    """Слово зі списку names (23.12.2026, незалежна перевірка): лише з початку слова, не всередині чужого;
+    частини через пробіл, дефіс, «_», крапку або разом («Firma Fake», «Firma-Fake», «FirmaFake»); до 3 літер
+    закінчення відмінка («Вербана», «Вербаном») — лише для слів від 5 літер; коротке слово — тільки ціле.
+    «lux» не зачепить «Luxemburg» чи «Luxi», «вербан» — «Вербаненко»."""
+    raw = [p for p in re.split(r"[\s\-_.]+", word) if p]
+    if not raw:
+        return ""
+    ending = r"\w{0,3}" if len(raw[-1]) >= 5 else ""
+    return r"(?<!\w)" + r"[\s\-_.]*".join(re.escape(p) for p in raw) + ending + r"(?!\w)"
+
+
 def _phone_key(text: str) -> str:
     """Останні 9 цифр: +49 160 …, 0160 … і 0049 160 … — той самий номер."""
     digits = _digits(text)
@@ -115,6 +127,9 @@ class Rules:
         parts = [r"(?<![A-Za-z0-9_])@?" + re.escape(n) + r"(?![A-Za-z0-9_])" for n in sorted(self.nicks)]
         parts += [r"(?<![a-z0-9\-])" + re.escape(d) + r"(?![a-z0-9\-])" for d in sorted(self.domains)]
         self._text_re = re.compile("|".join(parts), re.IGNORECASE) if parts else None
+        names = [_name_pattern(n) for n in sorted(self.names)]
+        names = [p for p in names if p]
+        self._name_re = re.compile("|".join(names), re.IGNORECASE) if names else None
 
     def empty(self) -> bool:
         return not (self.cards or self.nicks or self.phones or self.domains or self.names)
@@ -125,15 +140,18 @@ class Rules:
             return False
         if self._text_re is not None and self._text_re.search(text):
             return True
-        if self.names:
-            low = text.lower()
-            if any(name in low for name in self.names):
-                return True
+        if self._name_re is not None and self._name_re.search(text):
+            return True
         if self.phones:
             for found in _PHONE_FIND_RE.findall(text):
                 digits = _digits(found)
-                if len(digits) >= 7 and any(key in digits for key in self.phones):
-                    return True
+                if len(digits) < 7:
+                    continue
+                for key in self.phones:
+                    # повний номер (9 останніх цифр) — шукаємо всередині запису; короткий — лише точний збіг,
+                    # щоб 7 цифр не «знайшлися» всередині чужого довгого номера
+                    if (len(key) >= 9 and key in digits) or _phone_key(digits) == key:
+                        return True
         return False
 
     def card_hits(self, card: dict) -> bool:
@@ -174,36 +192,68 @@ _hidden_lock = threading.Lock()
 _hidden: Dict[str, object] = {"at": None, "rules": EMPTY, "count": 0}
 
 
+REMOVAL_PREFIX = "catalog_removal:"
+
+
+def _claim_contacts(row) -> List[str]:
+    out = []
+    if row["username"]:
+        out.append("@" + str(row["username"]).lstrip("@"))
+    if row["phone"]:
+        out.append(str(row["phone"]))
+    return out
+
+
 def _read_hidden() -> Tuple[Rules, int]:
-    """(контакти прибраних майстрами карток, скільки карток прибрано зараз)."""
+    """(контакти прибраних майстрами карток, скільки карток прибрано зараз).
+
+    Прибрана майстром картка — це (а) рядок catalog_hidden без restored_at (сховав сам, одразу) або
+    (б) запит на прибирання catalog_removal:<id> зі статусом "done" (старий шлях: попросив, адмін прибрав;
+    підтвердження власника при цьому знімається, тому беремо нік із запиту й заявки самого автора запиту)."""
     con = sqlite3.connect(f"file:{ADBOT_DB}?mode=ro", uri=True, timeout=3)
     con.row_factory = sqlite3.Row
     try:
-        ids = [str(r["card_id"]) for r in con.execute(
-            "SELECT card_id FROM catalog_hidden WHERE COALESCE(restored_at, '') = ''")]
+        hidden = {str(r["card_id"]) for r in con.execute(
+            "SELECT card_id FROM catalog_hidden WHERE COALESCE(restored_at, '') = ''")}
+        removals: Dict[str, dict] = {}
+        try:
+            for row in con.execute("SELECT key, value FROM app_settings WHERE key LIKE ?", (REMOVAL_PREFIX + "%",)):
+                key = str(row["key"] or "")
+                if not key.startswith(REMOVAL_PREFIX):
+                    continue
+                try:
+                    payload = json.loads(row["value"] or "{}")
+                except ValueError:
+                    continue
+                if isinstance(payload, dict):
+                    removals[key[len(REMOVAL_PREFIX):]] = payload
+        except sqlite3.Error:
+            pass
+        done = {cid for cid, p in removals.items() if p.get("status") == "done"} - hidden
         contacts: List[str] = []
-        if ids:
+        if hidden:
+            ids = sorted(hidden)
             marks = ",".join("?" * len(ids))
             statuses = ",".join("?" * len(CLAIM_STATUSES))
             for row in con.execute(
                     f"SELECT username, phone FROM catalog_claims WHERE card_id IN ({marks}) AND status IN ({statuses})",
                     tuple(ids) + CLAIM_STATUSES):
-                if row["username"]:
-                    contacts.append("@" + str(row["username"]).lstrip("@"))
-                if row["phone"]:
-                    contacts.append(str(row["phone"]))
+                contacts.extend(_claim_contacts(row))
+        for cid in sorted(done):
             try:
-                keys = tuple("catalog_removal:" + i for i in ids)
-                for row in con.execute(f"SELECT value FROM app_settings WHERE key IN ({marks})", keys):
-                    try:
-                        payload = json.loads(row["value"] or "{}")
-                    except ValueError:
-                        continue
-                    if isinstance(payload, dict) and payload.get("username"):
-                        contacts.append("@" + str(payload["username"]).lstrip("@"))
-            except sqlite3.Error:
-                pass
-        return Rules(contacts=contacts), len(ids)
+                requester = int(removals[cid].get("user_id") or 0)
+            except (TypeError, ValueError):
+                requester = 0
+            if requester:
+                for row in con.execute(
+                        "SELECT username, phone FROM catalog_claims WHERE card_id = ? AND user_id = ? "
+                        "AND status IN ('approved', 'confirmed', 'revoked')", (cid, requester)):
+                    contacts.extend(_claim_contacts(row))
+        for cid in sorted(hidden | done):
+            username = (removals.get(cid) or {}).get("username")
+            if username:
+                contacts.append("@" + str(username).lstrip("@"))
+        return Rules(contacts=contacts), len(hidden | done)
     finally:
         con.close()
 
@@ -287,7 +337,9 @@ def cut_body(body: str, rules: Rules) -> Tuple[str, int]:
             blocks.append(["point", [line]])
         elif not line.strip():
             blocks.append(["blank", [line]])
-        elif line[:1].isspace() and blocks and blocks[-1][0] == "point":
+        elif blocks and blocks[-1][0] == "point" and (line[:1].isspace() or not _HEAD_RE.match(line)):
+            # продовження пункту: з відступом або без нього («Контакт: @…» одразу під пунктом) — інакше
+            # вирізався б лише рядок з контактом, а назва фірми в самому пункті лишилася б
             blocks[-1][1].append(line)
         else:
             blocks.append(["text", [line]])

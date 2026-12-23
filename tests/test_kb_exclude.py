@@ -85,6 +85,33 @@ class RulesTests(unittest.TestCase):
                      "https://t.me/c/1724565311/209183", "Umzug Firma"):
             self.assertFalse(rules.text_hits(text), text)
 
+    def test_short_or_common_word_does_not_cut_other_points(self):
+        # незалежна перевірка 23.12: слова зі списку — з початку слова, коротке — лише ціле; 11 вигаданих пунктів
+        rules = kb_exclude.Rules(names=["lux", "Firma Fake", "Вербан"], contacts=["1234567"])
+        hit = ["- Lux Umzüge, 2026 →l3", "- Firma-Fake GmbH →l4", "- FirmaFake →l5", "- Фірма Вербана →l6",
+               "- дзвоніть 123 45 67 →l7"]
+        miss = ["- Luxemburg Umzug →m1", "- Luxi Transporte →m2", "- Вербаненко, переїзди →m3",
+                "- Superlux Logistik →m4", "- @luxtrans →m5", "- Deluxe Berlin →m6",
+                "- тел. +49 160 91234567 →m7"]
+        for text in hit:
+            self.assertTrue(rules.text_hits(text), text)
+        for text in miss:
+            self.assertFalse(rules.text_hits(text), text)
+        body = "2026:\n" + "\n".join(hit + miss)
+        out, cut = kb_exclude.cut_body(body, rules)
+        self.assertEqual(cut, len(hit))
+        self.assertEqual(out, "2026:\n" + "\n".join(miss))
+
+    def test_unindented_contact_line_takes_its_point_with_it(self):
+        rules = kb_exclude.Rules(**EXCLUDE)
+        body = ("2026:\n- **Перевізник Sprinter** — переїзди по Німеччині\nКонтакт: @fake_firm →https://t.me/x/1\n"
+                "- **@other_mover** — меблі →https://t.me/x/2\n\n2025:\n- **Other Umzug GmbH** →https://t.me/x/3")
+        out, cut = kb_exclude.cut_body(body, rules)
+        self.assertEqual(cut, 1)
+        self.assertNotIn("Перевізник Sprinter", out)
+        self.assertEqual(out, "2026:\n- **@other_mover** — меблі →https://t.me/x/2\n\n2025:\n"
+                              "- **Other Umzug GmbH** →https://t.me/x/3")
+
     def test_empty_rules_change_nothing(self):
         cards = [card(1, "A")]
         self.assertTrue(kb_exclude.Rules().empty())
@@ -198,6 +225,27 @@ class HiddenCatalogTests(ExcludeBase):
         row = self.rows()[0]
         self.assertEqual(row["status"], "scheduled")
         self.assertNotIn("hidden_master", row["answer"])
+
+    def test_removal_request_done_counts_as_hidden(self):
+        # старий шлях: майстер попросив прибрати, адмін прибрав (status "done") — у catalog_hidden рядка немає
+        self.make_adbot(removals=[
+            ("catalog_removal:done01", json.dumps({"user_id": 11, "username": "gone_master", "status": "done"})),
+            ("catalog_removal:back02", json.dumps({"user_id": 12, "username": "back_master", "status": "restored"})),
+            ("catalog_removal:wait03", json.dumps({"user_id": 13, "username": "wait_master", "status": "pending"})),
+            ("catalog_removal:no04", json.dumps({"user_id": 14, "username": "kept_master", "status": "refused"}))])
+        con = sqlite3.connect(self.adbot)
+        con.executemany("INSERT INTO catalog_claims (card_id, user_id, username, phone, status) VALUES (?,?,?,?,?)",
+                        [("done01", 11, "gone_master", "+49 152 9876 5432", "revoked"),
+                         ("done01", 99, "wrong_owner", "", "revoked")])
+        con.commit()
+        con.close()
+        self.exclude()
+        rules = kb_exclude.current()
+        self.assertEqual(kb_exclude._hidden["count"], 1)
+        for text in ("@gone_master", "0152 98765432"):
+            self.assertTrue(rules.text_hits(text), text)
+        for text in ("@back_master", "@wait_master", "@kept_master", "@wrong_owner"):
+            self.assertFalse(rules.text_hits(text), text)
 
     def test_cache_and_merge_with_settings(self):
         self.make_adbot(hidden=[("abc123", 5, "2026-12-20", None)], claims=[("abc123", "hidden_master", "", "approved")])
