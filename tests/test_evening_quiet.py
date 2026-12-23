@@ -291,7 +291,7 @@ class DailyJobTests(_Tmp):
         p.start()
         self.addCleanup(p.stop)
         self.bot = mock.MagicMock()
-        self.ctx = SimpleNamespace(bot=self.bot)
+        self.ctx = SimpleNamespace(bot=self.bot, job_queue=mock.MagicMock())
         self.broken = [{'key': 'vonovia:fetch', 'kind': 'broken', 'text': '⚠️ Vonovia: сбой · с 22.12 10:00'}]
 
     def run_job(self, need=(), broken=(), upto=0.0, quiet=()):
@@ -368,6 +368,84 @@ class DailyJobTests(_Tmp):
     def test_unknown_mode_word_means_old(self):
         self.set_mode('ONE?')
         self.assertEqual(digest_inbox.mode(), 'old')
+
+    # --- 24.12.2026, независимая проверка: беда, похожая на шум, не молчит --------------------------------
+    def _one_mode_check(self):
+        self.set_mode('one', heartbeat_age_h=23)
+        with mock.patch.dict(os.environ, {'DIGEST_OUT_DIR': self.out}):
+            self.run_job(broken=self.broken)
+        self.bot.send_message.assert_not_called()
+        call = self.ctx.job_queue.run_once.call_args
+        self.assertEqual(call.args[1], eq.ONE_CHECK_SECONDS)
+        return call.args[0], SimpleNamespace(bot=self.bot, job=SimpleNamespace(context=call.kwargs['context']))
+
+    def test_mode_one_inspector_died_after_yesterday_the_old_digest_goes_out_tonight(self):
+        """Отметка Inspector вчерашняя (23 ч, «свежая»), но сегодня он не собрал — через 45 мин шлём своё."""
+        callback, ctx = self._one_mode_check()
+        callback(ctx)
+        self.bot.send_message.assert_called_once()
+        self.assertIn('Vonovia', self.bot.send_message.call_args.kwargs['text'])
+
+    def test_mode_one_inspector_collected_nothing_twice(self):
+        callback, ctx = self._one_mode_check()
+        with open(os.path.join(self.ctl, 'heartbeat.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'ts': time.time() + 1}, fh)
+        callback(ctx)
+        self.bot.send_message.assert_not_called()
+
+    def test_a_crashing_part_is_a_broken_line_not_silence(self):
+        from user_handlers import housing_monitor as hm
+        with mock.patch.object(eq, 'leave_part', side_effect=RuntimeError('db')), \
+                mock.patch.object(eq, 'errors_part', side_effect=RuntimeError('x')), \
+                mock.patch('user_jobs.kleinanzeigen_block.summary_lines', return_value=[]), \
+                mock.patch.object(hm, '_display_name', lambda c: 'x'):
+            need, broken, _, upto, _, _ = eq.collect(self.bot, datetime.utcnow() - timedelta(days=1), datetime.utcnow())
+        self.assertIn('Доступ и уходы', need[0]['text'])
+        self.assertIn('Ошибки служб', broken[0]['text'])
+        self.assertEqual(upto, 0.0)              # копилку не чистим
+
+    def test_new_digest_crash_falls_back_to_the_old_one(self):
+        from user_handlers import housing_monitor as hm
+        with mock.patch.object(eq, 'daily_job', side_effect=RuntimeError('boom')), \
+                mock.patch.object(hm, 'filter_summary_text', return_value='📊 старая сводка'), \
+                mock.patch('user_handlers.ad_shadow.summary_text', return_value=''):
+            hm.daily_filter_summary_job(self.ctx)
+        self.bot.send_message.assert_called_once()
+        self.assertIn('старая сводка', self.bot.send_message.call_args.kwargs['text'])
+
+
+class AiRestartTests(_Tmp):
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+
+    def test_after_a_restart_without_a_good_answer_ai_errors_are_shown(self):
+        """Модель молчит с утра, вечером бот перезапустили: время запуска — не удачный ответ."""
+        self.queue('ai:call', '🟡 ИИ-модель не ответила', self.now - 5 * 3600, kind='warn')
+        with mock.patch('user_jobs.health_beat.snapshot', return_value={'started': self.now - 600,
+                                                                        'ai': {'last_ok': 0.0}}):
+            broken, _, _ = eq.errors_part(self.now)
+        self.assertEqual(len(broken), 1)
+        self.assertIn('с перезапуска', broken[0]['text'])
+
+    def test_a_good_answer_after_the_last_error_is_healed_even_if_long_ago(self):
+        self.queue('ai:call', '🟡 ИИ-модель не ответила', self.now - 5 * 3600, kind='warn')
+        with mock.patch.object(eq, '_ai_last_ok', return_value=self.now - 4 * 3600):
+            broken, _, quiet = eq.errors_part(self.now)
+        self.assertEqual(broken, [])
+        self.assertEqual(quiet[0][0], 'ai')
+
+
+class RestartSurvivalTests(_Tmp):
+    def test_surge_counter_survives_a_restart(self):
+        """Журнал тишины — файл: «участились» считается и после перезапуска (модуль заново)."""
+        import importlib
+        now = time.time()
+        for i in range(5):
+            with mock.patch.object(eq, '_now', return_value=now - DAY * i):
+                eq.note('immoscout:fetch', 'healed', 'ImmoScout', 1)
+        fresh = importlib.reload(eq)
+        self.assertEqual(len(fresh.surge_lines(now)), 1)
 
 
 class InboxTests(_Tmp):

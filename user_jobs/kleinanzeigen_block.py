@@ -53,7 +53,8 @@ EVENTS_KEEP = timedelta(days=8)   # тиждень для «почастішал
 
 _lock = threading.Lock()
 _state = {"level": 0, "calm": 0, "next_run_at": None, "failing_since": None, "run": {}}
-_events: List[tuple] = []         # (час, "blocked" | "proxy_ok" | "proxy_failed")
+_events: List[tuple] = []         # (час, "blocked" | "proxy_ok" | "proxy_failed" | "run_ok" | "run_fail")
+_last_run_kind: Optional[str] = None   # що востаннє записано про обхід (run_ok пишемо лише після run_fail)
 _loaded = False                   # події з файлу підтягуються один раз, при першому зверненні
 _dirty = False                    # у файлі є старе чи биті рядки — при наступному записі переписати
 
@@ -115,11 +116,12 @@ def _save_locked(append: Optional[tuple] = None) -> None:
 
 def reset(reload: bool = False) -> None:
     """Для тестів. reload=True — наступне звернення знову прочитає файл (як після перезапуску)."""
-    global _loaded
+    global _loaded, _last_run_kind
     with _lock:
         _state.update(level=0, calm=0, next_run_at=None, failing_since=None, run={})
         _events.clear()
         _loaded = not reload
+        _last_run_kind = None
 
 
 def level() -> int:
@@ -130,10 +132,10 @@ def interval_minutes(base_seconds: int) -> int:
     return base_seconds * (_state["level"] + 1) // 60
 
 
-def _event(kind: str) -> None:
+def _event(kind: str, at: Optional[datetime] = None) -> None:
     with _lock:
         _load_locked()
-        item = (_now(), kind)
+        item = (at or _now(), kind)
         _events.append(item)
         cutoff = _now() - EVENTS_KEEP
         trimmed = False
@@ -209,10 +211,39 @@ def end_run(ok: bool, base_seconds: int, now: Optional[datetime] = None) -> None
             _state["failing_since"] = None
         elif _state["failing_since"] is None:
             _state["failing_since"] = now
+    # 24.12.2026 (перевірка): failing_since жив лише в пам'яті — після перезапуску «вдалого обходу нема 2 год»
+    # рахувалось заново і зведення мовчало. Тепер кожен невдалий обхід і перший вдалий після них — у файл.
+    global _last_run_kind
+    kind = "run_ok" if ok else "run_fail"
+    if kind == "run_fail" or _last_run_kind != "run_ok":
+        _event(kind, now)
+    _last_run_kind = kind
+
+
+def _failing_since_file() -> Optional[datetime]:
+    """Початок поточної смуги невдалих обходів за файлом (переживає перезапуск). None — останній обхід вдалий."""
+    with _lock:
+        _load_locked()
+        runs = sorted((at, kind) for at, kind in _events if kind in ("run_ok", "run_fail"))
+    start = None
+    for at, kind in runs:
+        if kind == "run_ok":
+            start = None
+        elif start is None:
+            start = at
+    return start
+
+
+def failing_since() -> Optional[datetime]:
+    """Найраніше з пам'яті та файлу: після перезапуску смуга невдач не обнуляється."""
+    if _state["failing_since"] is None and _last_run_kind == "run_ok":
+        return None
+    known = [x for x in (_state["failing_since"], _failing_since_file()) if x is not None]
+    return min(known) if known else None
 
 
 def failing_too_long(now: Optional[datetime] = None) -> bool:
-    since = _state["failing_since"]
+    since = failing_since()
     return since is not None and (now or _now()) - since >= ALERT_AFTER
 
 
@@ -229,9 +260,12 @@ def broken_reasons(blocked: int, failed: int, now: Optional[datetime] = None) ->
         reasons.append(f"отказов за сутки {blocked} (больше {QUIET_MAX_BLOCKS})")
     if _state["level"] >= MAX_LEVEL:
         reasons.append("шаг обхода на максимуме")
+    since = failing_since()
     if failing_too_long(now):
-        since = _state["failing_since"]
         reasons.append(f"удачного обхода нет с {since.astimezone(_BERLIN).strftime('%d.%m %H:%M')}")
+    elif since is not None and blocked and not PROXY:
+        # (д) запасного шляху нема, а обхід досі не проходить — само не полагодиться
+        reasons.append("обход сейчас не проходит, а прокси ПК не настроен (KLEINANZEIGEN_PROXY пуст)")
     return reasons
 
 
@@ -258,9 +292,9 @@ def summary_lines(since: datetime, until: datetime, base_seconds: int, now: Opti
     with _lock:
         _load_locked()
         kinds = [kind for at, kind in _events if since <= at < until]
-    if not kinds and not _state["level"] and not failing_too_long(now):
-        return []
     blocked, ok, failed = kinds.count("blocked"), kinds.count("proxy_ok"), kinds.count("proxy_failed")
+    if not (blocked or ok or failed) and not _state["level"] and not failing_too_long(now):
+        return []
     step = interval_minutes(base_seconds)
     if not _quiet_on():
         line = f"🚫 Kleinanzeigen: відмов 403/429 — <b>{blocked}</b>"

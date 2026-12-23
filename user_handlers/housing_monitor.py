@@ -1291,8 +1291,12 @@ def daily_filter_summary_job(context: CallbackContext) -> None:
 
     if evening_quiet.enabled():
         # 23.12.2026: правила тишины — только «Требует тебя» и «Сломано», остальное в журнал (QUIET_RULES=0 — как ниже)
-        evening_quiet.daily_job(context)
-        return
+        try:
+            evening_quiet.daily_job(context)
+            return
+        except Exception:
+            # 24.12.2026 (перевірка): збій нової збірки не глушить зведення — йде старе, як до 23.12
+            logger.exception("Quiet evening digest failed, sending the old one")
     until = datetime.utcnow()
     since = until - timedelta(days=1)
     days = 1

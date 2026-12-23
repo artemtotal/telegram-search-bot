@@ -127,6 +127,69 @@ class KleinanzeigenQuietTests(unittest.TestCase):
             rows = [json.loads(line) for line in fh]
         self.assertEqual(len(rows), 1)
 
+    # --- 24.12.2026, незалежна перевірка: біда, схожа на шум, після перезапуску не мовчить ----------
+    def _failed_runs(self, hours_ago, proxy=''):
+        """Обходи раз на 40 хв, кожен: відмова, повтор теж відмова, проксі нема — обхід не пройшов."""
+        now = datetime.now(timezone.utc)
+        for h in hours_ago:
+            at = now - timedelta(hours=h)
+            with mock.patch.object(kb, '_now', return_value=at):
+                kb.begin_run(at)
+                with mock.patch.object(kb, 'PROXY', proxy), \
+                        mock.patch('requests.get', side_effect=[resp(403), resp(403)]):
+                    kb.get('u', timeout=1)
+                kb.end_run(False, BASE, at)
+
+    def test_blocked_all_evening_then_restart_is_still_reported(self):
+        """Відмови з 17:00, проксі нема, 4 відмови (≤5), о 20:50 перезапуск: крок знову 20 хв, у пам'яті пусто."""
+        self._failed_runs([4, 3.3, 2.6, 1.9])
+        kb.reset(reload=True)
+        lines = self._lines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn('удачного обхода нет с', lines[0])
+
+    def test_restart_does_not_forget_a_streak_for_the_instant_alert(self):
+        self._failed_runs([3, 2.5])
+        kb.reset(reload=True)
+        self.assertTrue(kb.failing_too_long())
+
+    def test_a_good_run_after_restart_ends_the_streak(self):
+        self._failed_runs([3, 2.5])
+        kb.reset(reload=True)
+        kb.begin_run()
+        kb.end_run(True, BASE)
+        self.assertFalse(kb.failing_too_long())
+        kb.reset(reload=True)                 # і після ще одного перезапуску файл каже «пройшло»
+        self.assertFalse(kb.failing_too_long())
+
+    def test_short_failure_without_a_fallback_is_reported(self):
+        """Одна відмова 30 хв тому, проксі ПК не налаштований, обхід досі не проходить — само не мине."""
+        self._failed_runs([0.5])
+        with mock.patch.object(kb, 'PROXY', ''):
+            lines = self._lines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn('прокси ПК не настроен', lines[0])
+
+    def test_short_failure_with_a_fallback_that_worked_is_silent(self):
+        self._run([resp(403), resp(403), resp(200)])
+        self.assertEqual(self._lines(), [])
+
+    def test_good_runs_do_not_fill_the_file(self):
+        for _ in range(10):
+            kb.begin_run()
+            kb.end_run(True, BASE)
+        if os.path.exists(self.events_path):
+            with open(self.events_path, encoding='utf-8') as fh:
+                self.assertLessEqual(len(fh.readlines()), 1)
+
+    def test_good_runs_alone_give_no_old_line_when_rules_are_off(self):
+        with mock.patch.dict(os.environ, {'QUIET_RULES': '0'}):
+            self._failed_runs([30])           # давно, поза добою
+            kb.begin_run()
+            kb.end_run(True, BASE)
+            kb._state['level'] = 0
+            self.assertEqual(self._lines(), [])
+
     def test_quiet_rules_off_gives_the_old_line(self):
         with mock.patch.dict(os.environ, {'QUIET_RULES': '0'}):
             self._run([resp(403), resp(200)])

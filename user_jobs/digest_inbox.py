@@ -66,6 +66,15 @@ def heartbeat_age_hours(now: Optional[float] = None) -> Optional[float]:
     return max(0.0, ((now or time.time()) - ts) / 3600)
 
 
+def collected_after(ts: float) -> bool:
+    """Inspector собрал сводку после ts (отметка heartbeat.json свежее)? Нет отметки — False."""
+    try:
+        with open(os.path.join(_ctl_dir(), "heartbeat.json"), encoding="utf-8") as fh:
+            return float(json.load(fh)["ts"]) >= ts
+    except Exception:
+        return False
+
+
 def old_style_wanted(now: Optional[float] = None) -> bool:
     """Слать ли свою (старую) сводку: да в old и both; в one — только если сборщик молчит дольше порога."""
     if not configured() or mode() != "one":

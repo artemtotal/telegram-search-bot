@@ -239,11 +239,14 @@ def _audit_line(g: dict) -> str:
 
 
 def _ai_last_ok() -> float:
+    """Последний удачный ответ модели в этом процессе; 0 — не было (или не знаем).
+
+    24.12.2026 (проверка): раньше при 0 бралось время запуска бота — после вечернего перезапуска модель,
+    молчавшая весь день, выглядела «свежей», и редкие ошибки ИИ молчали. Время запуска — не ответ модели."""
     try:
         from user_jobs import health_beat  # noqa: PLC0415
 
-        snap = health_beat.snapshot()
-        return float(snap.get("ai", {}).get("last_ok") or 0) or float(snap.get("started") or 0)
+        return float(health_beat.snapshot().get("ai", {}).get("last_ok") or 0)
     except Exception:
         return 0.0
 
@@ -275,12 +278,16 @@ def errors_part(now: Optional[float] = None) -> Tuple[List[dict], float, List[tu
     if ai_groups:
         total = sum(g["n"] for g in ai_groups)
         last_ok = _ai_last_ok()
-        stale = bool(last_ok) and now - last_ok > AI_STALE_HOURS * 3600
+        last_err = max(g["last"] for g in ai_groups)
+        # молчим, только если модель потом ответила (после последней ошибки) или ответила недавно;
+        # удачного ответа нет вовсе (например, после перезапуска) — не знаем, что прошло, значит показываем
+        stale = last_ok <= last_err and (not last_ok or now - last_ok > AI_STALE_HOURS * 3600)
         if total >= AI_MIN or stale:
             first = min(g["first"] for g in ai_groups)
             text = f"🟡 ИИ-модель не ответила ×{total} за сутки · с {_dm(first)}"
             if stale:
-                text += f"\n   последний удачный ответ модели {_dm(last_ok)}"
+                text += (f"\n   последний удачный ответ модели {_dm(last_ok)}" if last_ok
+                         else "\n   удачных ответов модели с перезапуска бота не было")
             broken.append({"key": "ai", "kind": "broken", "text": text, "since": first})
         else:
             quiet.append(("ai", "ИИ-модель не ответила (шлюз)", total))
@@ -350,6 +357,13 @@ def leave_part(bot, since: datetime, until: datetime, display_name) -> Tuple[Lis
     if access:
         need.append({"key": "access", "kind": "need", "text": "\n".join(access).strip()})
     return need, broken
+
+
+def _failed_part(what: str) -> dict:
+    """24.12.2026 (проверка): часть сводки упала — не молчим, а пишем, что её не собрали (подробности в журнале)."""
+    logger.exception("Quiet digest: %s", what)
+    return {"key": f"digest_failed:{what}", "kind": "broken",
+            "text": f"⚠️ Сводка: не собрался раздел «{what}» (ошибка в журнале бота), проверь вручную"}
 
 
 # --------------------------------------------------------------------------- неделя
@@ -516,18 +530,63 @@ def collect(bot, since: datetime, until: datetime, now: Optional[float] = None):
         need += n
         broken += b
     except Exception:
-        logger.exception("Quiet digest: leave part")
+        # раньше — только журнал: «💎 Доступ» (просил сам) молча пропадал вместе с уходами
+        need.append(_failed_part("Доступ и уходы"))
     try:
         for line in kleinanzeigen_block.summary_lines(since, until, hm.KLEINANZEIGEN_BASE_INTERVAL):
             broken.append({"key": "kleinanzeigen", "kind": "broken", "text": line})
     except Exception:
-        logger.exception("Quiet digest: Kleinanzeigen")
-    errors, upto, quiet = errors_part(now)
+        broken.append(_failed_part("Kleinanzeigen"))
+    try:
+        errors, upto, quiet = errors_part(now)
+    except Exception:
+        # копилку не трогаем (upto=0): события останутся до следующей сводки или до QUIET_RULES=0
+        errors, upto, quiet = [_failed_part("Ошибки служб")], 0.0, []
     broken += errors
-    surge = surge_lines(now)
+    try:
+        surge = surge_lines(now)
+    except Exception:
+        surge = []
+        broken.append(_failed_part("Участились"))
     broken += surge
     week = weekly_part(until) if weekly_due(until) else []
     return need, broken, week, upto, quiet, surge
+
+
+ONE_CHECK_SECONDS = int(_env_num("DIGEST_ONE_CHECK_MINUTES", 45) * 60)
+
+
+def _schedule_one_check(context, text: str, put_at: float) -> None:
+    """24.12.2026 (проверка): режим one — свою сводку не шлём, строки в ящике. Если Inspector упал после вчерашней
+    отметки, страховка «отметка старше 26 ч» сработала бы только завтра, и сегодняшний вечер пропал бы молча.
+    Поэтому через ONE_CHECK_SECONDS проверяем: Inspector собрал после нас? Нет — шлём своё, как в old."""
+    job_queue = getattr(context, "job_queue", None)
+    if job_queue is None:
+        logger.warning("Вечерняя сводка: нет job_queue, проверку сборщика не поставить — шлём своё сразу")
+        _one_check_send(context.bot, text)
+        return
+    job_queue.run_once(_one_check, ONE_CHECK_SECONDS, context={"text": text, "put_at": put_at},
+                       name="digest_one_check")
+
+
+def _one_check_send(bot, text: str) -> None:
+    from user_handlers import housing_monitor as hm  # noqa: PLC0415
+    from user_jobs import admin_digest  # noqa: PLC0415
+
+    ok, reason = admin_digest.send_with_retry(bot, hm.ADMIN_ID, text)
+    if not ok:
+        logger.error("Вечерняя сводка (страховка режима one) НЕ ушла: %s", reason)
+
+
+def _one_check(context) -> None:
+    from user_jobs import digest_inbox  # noqa: PLC0415
+
+    data = context.job.context or {}
+    if digest_inbox.collected_after(float(data.get("put_at") or 0)):
+        logger.info("Вечерняя сводка: Inspector собрал общий ящик, своё не шлём")
+        return
+    logger.warning("Вечерняя сводка: Inspector не собрал ящик за %s мин, шлём свою", ONE_CHECK_SECONDS // 60)
+    _one_check_send(context.bot, data.get("text") or "")
 
 
 def daily_job(context) -> None:
@@ -554,6 +613,7 @@ def daily_job(context) -> None:
                     len(need), len(broken), len(week), len(text))
     elif items:
         logger.info("Вечерняя сводка: режим one, строки в общем ящике (требует %s, сломано %s)", len(need), len(broken))
+        _schedule_one_check(context, render(need, broken, week, until, days), now)
     else:
         logger.info("Вечерняя сводка: тихий день, сообщения нет")
     for source, title, n in quiet:
