@@ -12,6 +12,16 @@ Since 02.11.2026 the scan also reads Berlin and the whole of Brandenburg
 time and the full list once in four hours, and a listing page only for fresh
 regional flats that fit somebody — there are thousands of them.
 
+23.12.2026: a 429 used to pause the whole source for 30 minutes, and the full
+Berlin list (≈100 pages in one go) hit a 429 on every attempt from 08.11 on:
+Potsdam was read every 45 minutes instead of 15 and Brandenburg not at all
+from 16.12. Now every kind of request (Potsdam, each region, listing pages)
+has its own pause that grows 30 min → 1 h → 2 h → 4 h on repeated 429s and
+resets after a success; regions are read at most every
+`IMMOSCOUT_REGION_INTERVAL_MINUTES`; the full list is read in chunks of
+`IMMOSCOUT_REGION_SWEEP_PAGES` pages over several scans. Fewer requests, not
+more: no other client, address or proxy.
+
 When the source went live (12.10.2026) every filter people had already made
 got an ImmoScout24 part too (`_backfill_existing_searches`) — after the first
 scan had stored the current listings, so that the flats already online on
@@ -22,8 +32,8 @@ import html
 import logging
 import os
 import time
-from datetime import timedelta
-from typing import Dict, List
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
 
 import requests
 from telegram import InputMediaPhoto
@@ -56,28 +66,103 @@ REGIONS = tuple(
     if region.strip() in immoscout_parser.REGION_GEOCODES and region.strip() != "potsdam"
 )
 # 08.11.2026: повний обхід Берліна (≈94 сторінки підряд по 0,3 с) упирався в 429 Too Many Requests
-# на ~53-й сторінці — тепер рідше й повільніше, а на 429 — пауза всіх запитів без тривоги адміну.
-REGION_FULL_SWEEP = timedelta(hours=12)
+# на ~53-й сторінці; 23.12.2026: і з паузою 1,5 с — на ~41-й, щоразу з 08.11. Тепер повний
+# обхід іде частинами по REGION_SWEEP_PAGES сторінок за обхід, а регіони — не частіше REGION_INTERVAL.
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _backoff_steps() -> Tuple[timedelta, ...]:
+    raw = os.getenv("IMMOSCOUT_BACKOFF_MINUTES", "") or "30,60,120,240"
+    try:
+        steps = tuple(timedelta(minutes=float(part)) for part in raw.split(",") if part.strip())
+    except ValueError:
+        steps = ()
+    return steps or (timedelta(minutes=30), timedelta(hours=1), timedelta(hours=2), timedelta(hours=4))
+
+
+REGION_FULL_SWEEP = timedelta(hours=_env_float("IMMOSCOUT_REGION_SWEEP_HOURS", 24))
+REGION_INTERVAL = timedelta(minutes=_env_float("IMMOSCOUT_REGION_INTERVAL_MINUTES", 30))
+REGION_SWEEP_PAGES = max(1, int(_env_float("IMMOSCOUT_REGION_SWEEP_PAGES", 8)))
 REGION_MAX_PAGES = 120
 REGION_NEW_PAGES = 10
 REGION_PAGE_PAUSE = 0.3
 REGION_FULL_PAGE_PAUSE = 1.5
-RATE_LIMIT_BACKOFF = timedelta(minutes=30)
-_rate_limited_until = None
+# Пауза після 429 — окремо для кожного виду запиту («potsdam», «berlin», «brandenburg»,
+# «expose»): 30 хв → 1 год → 2 год → 4 год, якщо після паузи знову 429; успіх скидає.
+BACKOFF_STEPS = _backoff_steps()
+POTSDAM = "potsdam"
+EXPOSE = "expose"
+# Незалежна перевірка 23.12: Потсдам і картки (без картки квартира не розсилається) - те, за що
+# платять; їх сходинки не вище години (раніше пауза була 30 хв завжди), лише регіони - до 4 год.
+# Retry-After від сервісу все одно діє, якщо він довший.
+PRIORITY_MAX = timedelta(minutes=_env_float("IMMOSCOUT_POTSDAM_BACKOFF_MAX_MINUTES", 60))
 
 
 class RateLimited(requests.HTTPError):
     """429 від API: зачекати, це не поломка (тривогу не шлемо)."""
 
 
-def _rate_limited() -> bool:
-    return _rate_limited_until is not None and immoscout_store.utc_now() < _rate_limited_until
+def _backoff_state(kind: str) -> Tuple[int, Optional[datetime]]:
+    """(сходинка, пауза до) — у таблиці статусів, тож переживає перезапуск."""
+    row = immoscout_store.latest_status_for(f"backoff:{kind}") or {}
+    if row.get("last_status") != "backoff":
+        return 0, None
+    try:
+        until = datetime.fromisoformat(str(row.get("last_error") or ""))
+    except ValueError:
+        until = None
+    return int(row.get("listings_count") or 0), until
 
 
-def _back_off() -> None:
-    global _rate_limited_until
-    _rate_limited_until = immoscout_store.utc_now() + RATE_LIMIT_BACKOFF
-    logger.warning("ImmoScout24: 429 Too Many Requests — pause until %s", _rate_limited_until)
+def paused(kind: str) -> bool:
+    _, until = _backoff_state(kind)
+    return until is not None and immoscout_store.utc_now() < until
+
+
+def paused_until(kind: str) -> Optional[datetime]:
+    _, until = _backoff_state(kind)
+    return until if until is not None and immoscout_store.utc_now() < until else None
+
+
+def _retry_after(response) -> Optional[timedelta]:
+    """Заголовок Retry-After у секундах, якщо сервіс його назвав (не більше доби)."""
+    try:
+        value = int(str((getattr(response, "headers", None) or {}).get("Retry-After") or "").strip())
+    except ValueError:
+        return None
+    return timedelta(seconds=min(max(value, 0), 86400)) if value > 0 else None
+
+
+def _back_off(kind: str = POTSDAM, at_least: Optional[timedelta] = None) -> datetime:
+    level, _ = _backoff_state(kind)
+    level = min(level + 1, len(BACKOFF_STEPS))
+    step = BACKOFF_STEPS[level - 1]
+    if kind in (POTSDAM, EXPOSE):
+        step = min(step, PRIORITY_MAX)
+    pause = max(step, at_least or timedelta(0))
+    until = immoscout_store.utc_now() + pause
+    immoscout_store.record_status_for(f"backoff:{kind}", "backoff", listings_count=level, error=until.isoformat())
+    logger.warning("ImmoScout24 %s: 429 Too Many Requests — pause %s min (step %s/%s) until %s",
+                   kind, int(pause.total_seconds() // 60), level, len(BACKOFF_STEPS), until)
+    return until
+
+
+def _succeeded(kind: str) -> None:
+    """Запит цього виду пройшов: пауза скинута, час останнього успіху — для сторожа джерел."""
+    level, until = _backoff_state(kind)
+    if level or until:
+        immoscout_store.record_status_for(f"backoff:{kind}", "clear")
+    immoscout_store.record_status_for(f"ok:{kind}", "ok")
+
+
+def _reset_backoff() -> None:
+    """Для тестів і ручного запуску: зняти всі паузи."""
+    for kind in (POTSDAM, EXPOSE) + tuple(immoscout_parser.REGION_GEOCODES):
+        immoscout_store.record_status_for(f"backoff:{kind}", "clear")
 # Картку читаємо лише свіжим оголошенням регіону: старі, що вже були онлайн,
 # новій людині все одно не розсилаються (база фільтра).
 REGION_DETAIL_WINDOW = timedelta(days=2)
@@ -107,8 +192,8 @@ def _list_page(region: str, page: int) -> Dict:
         timeout=TIMEOUT,
     )
     if getattr(response, "status_code", 200) == 429:
-        _back_off()
-        raise RateLimited(f"429 Too Many Requests (page {page})", response=response)
+        _back_off(region, _retry_after(response))
+        raise RateLimited(f"429 Too Many Requests ({region}, page {page})", response=response)
     response.raise_for_status()
     return response.json()
 
@@ -130,23 +215,22 @@ def _fetch_listings() -> List[Dict]:
     return listings
 
 
-def _fetch_region(region: str, known: set, full: bool) -> List[Dict]:
-    """Видача Берліна чи Бранденбургу, найновіші першими.
+def _read_pages(region: str, known: set, start: int, limit: int, stop_when_stale: bool,
+                pause: float) -> Tuple[List[Dict], Optional[int]]:
+    """Сторінки видачі регіону від `start`, не більше `limit` штук.
 
-    Зазвичай — лише нові сторінки: обхід зупиняється на першій сторінці, де
-    немає жодного нового оголошення. Раз на REGION_FULL_SWEEP — уся видача, щоб
-    позначити зняті."""
+    Повертає (оголошення, наступна сторінка або None, якщо видача скінчилась).
+    `stop_when_stale` — зупинитися на першій сторінці без жодного нового.
+    На 429 виняток несе `partial` (що встигли) і `next_page` (з якої продовжити)."""
     listings: List[Dict] = []
     seen = set()
-    page = 1
-    limit = REGION_MAX_PAGES if full else REGION_NEW_PAGES
-    while page <= limit:
+    page = start
+    while page < start + limit:
         try:
             payload = _list_page(region, page)
         except RateLimited as exc:
-            if not listings:
-                raise
             exc.partial = listings   # що встигли — зберегти, але не як повний обхід
+            exc.next_page = page
             raise
         fresh = 0
         for listing in immoscout_parser.parse_listings(payload):
@@ -156,33 +240,98 @@ def _fetch_region(region: str, known: set, full: bool) -> List[Dict]:
             seen.add(key)
             fresh += key not in known
             listings.append(dict(listing, region=region))
-        if page >= immoscout_parser.page_count(payload) or (not full and not fresh):
+        if page >= immoscout_parser.page_count(payload):
+            return listings, None
+        if stop_when_stale and not fresh:
             break
         page += 1
-        time.sleep(REGION_FULL_PAGE_PAUSE if full else REGION_PAGE_PAUSE)
-    return listings
+        if page < start + limit:
+            time.sleep(pause)
+    return listings, page
+
+
+def _fetch_region(region: str, known: set, full: bool) -> List[Dict]:
+    """Видача Берліна чи Бранденбургу, найновіші першими: лише нові сторінки
+    (до першої без жодного нового) або, з `full`, уся видача одним заходом."""
+    if full:
+        return _read_pages(region, known, 1, REGION_MAX_PAGES, False, REGION_FULL_PAGE_PAUSE)[0]
+    return _read_pages(region, known, 1, REGION_NEW_PAGES, True, REGION_PAGE_PAUSE)[0]
+
+
+def _sweep_cursor(region: str) -> Tuple[Optional[int], Optional[datetime]]:
+    """Незавершений повний обхід: (з якої сторінки далі, коли почався) або (None, None)."""
+    row = immoscout_store.latest_status_for(f"region_sweep:{region}") or {}
+    if row.get("last_status") != "running":
+        return None, None
+    try:
+        started = datetime.fromisoformat(str(row.get("last_error") or ""))
+    except ValueError:
+        return None, None
+    return max(1, int(row.get("listings_count") or 1)), started
 
 
 def _full_sweep_due(region: str) -> bool:
+    if _sweep_cursor(region)[0] is not None:
+        return True
     last = (immoscout_store.latest_status_for(f"region_full:{region}") or {}).get("last_checked_at")
     return last is None or immoscout_store.utc_now() - last >= REGION_FULL_SWEEP
+
+
+def _region_due(region: str) -> bool:
+    last = (immoscout_store.latest_status_for(f"region:{region}") or {}).get("last_checked_at")
+    return last is None or immoscout_store.utc_now() - last >= REGION_INTERVAL
+
+
+def _sweep_chunk(region: str, known: set, skip) -> List[Dict]:
+    """Наступна частина повного обходу регіону (REGION_SWEEP_PAGES сторінок).
+
+    Коли видача дочитана до кінця — знятими стають квартири регіону, яких не
+    бачили від початку цього повного обходу."""
+    start, started = _sweep_cursor(region)
+    if start is None:
+        start, started = 1, immoscout_store.utc_now()
+    try:
+        listings, next_page = _read_pages(region, known, start, REGION_SWEEP_PAGES, False, REGION_FULL_PAGE_PAUSE)
+    except RateLimited as exc:
+        immoscout_store.record_status_for(f"region_sweep:{region}", "running",
+                                          listings_count=getattr(exc, "next_page", start), error=started.isoformat())
+        raise
+    listings = [item for item in listings if item["listing_key"] not in skip]
+    immoscout_store.upsert_listings(listings, region=region, deactivate_missing=False)
+    if next_page is None:
+        removed = immoscout_store.deactivate_unseen(region, started)
+        immoscout_store.record_status_for(f"region_sweep:{region}", "idle")
+        immoscout_store.record_status_for(f"region_full:{region}", "ok", listings_count=len(listings))
+        logger.info("ImmoScout24 %s full sweep finished (pages from %s), taken down %s", region, start, removed)
+    else:
+        immoscout_store.record_status_for(f"region_sweep:{region}", "running",
+                                          listings_count=next_page, error=started.isoformat())
+    return listings
 
 
 def _scan_regions(bot, skip=frozenset()) -> List[Dict]:
     """Берлін і Бранденбург (етап 1, 02.11.2026). Помилка тут не зупиняє Потсдам.
 
+    Кожен регіон — не частіше REGION_INTERVAL і зі своєю паузою після 429; частина
+    повного обходу — щонайбільше одному регіону за обхід. Після 429 у цьому обході
+    інші регіони чекають наступного (не підганяти ліміт), але їх пауза не чіпає.
     Повертає нові оголошення регіонів цього обходу (для читання карток)."""
     fetched: List[Dict] = []
     known = immoscout_store.known_keys()
-    full_done = False
+    sweep_done = False
     for region in REGIONS:
-        if _rate_limited():
-            break
-        # Повний обхід — не більше одного регіону за раз, щоб обхід не розтягувався.
-        full = not full_done and _full_sweep_due(region)
+        if paused(region) or not _region_due(region):
+            continue
         try:
             # Потсдамські квартири з пошуку «Бранденбург» — справа потсдамського пошуку.
-            listings = [item for item in _fetch_region(region, known, full) if item["listing_key"] not in skip]
+            listings = [item for item in _fetch_region(region, known, False) if item["listing_key"] not in skip]
+            stored = immoscout_store.upsert_listings(listings, region=region, deactivate_missing=False)
+            fetched.extend(listings)
+            swept: List[Dict] = []
+            if not sweep_done and _full_sweep_due(region):
+                sweep_done = True
+                swept = _sweep_chunk(region, known, skip)
+                fetched.extend(swept)
         except RateLimited as exc:
             partial = [item for item in getattr(exc, "partial", []) if item["listing_key"] not in skip]
             if partial:   # неповний обхід: нові зберігаємо, знятими нічого не позначаємо
@@ -196,14 +345,10 @@ def _scan_regions(bot, skip=frozenset()) -> List[Dict]:
             immoscout_store.record_status_for(f"region:{region}", "error", error=str(exc))
             logger.warning("ImmoScout24 %s scan failed: %s", region, exc)
             continue
-        stored = immoscout_store.upsert_listings(listings, region=region, deactivate_missing=full)
+        _succeeded(region)
         immoscout_store.record_status_for(f"region:{region}", "ok", listings_count=stored)
-        if full:
-            full_done = True
-            immoscout_store.record_status_for(f"region_full:{region}", "ok", listings_count=stored)
-        fetched.extend(listings)
-        logger.info("ImmoScout24 %s scan full=%s listings=%s new=%s", region, full, len(listings),
-                    sum(1 for item in listings if item["listing_key"] not in known))
+        logger.info("ImmoScout24 %s scan listings=%s new=%s sweep_pages_listings=%s", region, len(listings),
+                    sum(1 for item in listings if item["listing_key"] not in known), len(swept))
     return fetched
 
 
@@ -232,8 +377,11 @@ def _detail_candidates(potsdam: List[Dict], regional: List[Dict], filters: List[
 
 def _add_details(listings: List[Dict]) -> int:
     """Дочитує картки оголошень, яких ще не читали (найновіші — першими)."""
+    if paused(EXPOSE):
+        return 0
     known = immoscout_store.keys_with_details()
     filled = 0
+    limited = False
     for listing in listings:
         if filled >= DETAILS_PER_SCAN:
             break
@@ -244,6 +392,11 @@ def _add_details(listings: List[Dict]) -> int:
             response = requests.get(
                 immoscout_parser.EXPOSE_API_URL.format(listing_id=key), headers=_headers(), timeout=TIMEOUT,
             )
+            if getattr(response, "status_code", 200) == 429:
+                # 23.12.2026: раніше 429 тут лише писався в журнал, і обхід смикав ще до 40 карток.
+                _back_off(EXPOSE, _retry_after(response))
+                limited = True
+                break
             response.raise_for_status()
             details = immoscout_parser.parse_expose(response.json())
         except Exception as exc:
@@ -257,6 +410,10 @@ def _add_details(listings: List[Dict]) -> int:
         listing["detail_fetched"] = True
         filled += 1
         time.sleep(DETAIL_PAUSE_SECONDS)
+    # Незалежна перевірка 23.12: 429 після кількох прочитаних карток раніше тут же скидав
+    # щойно поставлену паузу, і наступний обхід за 15 хв знову бив у ліміт зі сходинки 1.
+    if filled and not limited:
+        _succeeded(EXPOSE)
     return filled
 
 
@@ -360,11 +517,15 @@ def check_job(context) -> Dict[str, int]:
         immoscout_store.record_status("disabled", listings_count=0)
         return {"ok": 1, "enabled": 0, "sent": 0}
     bot = context.bot
-    if _rate_limited():
-        immoscout_store.record_status("rate_limited", listings_count=0, error="pause after 429")
+    # Потсдам — головне: на його паузі не ходимо й у регіони (не витрачати ліміт).
+    # Пауза регіону чи карток Потсдам не зупиняє (23.12.2026).
+    until = paused_until(POTSDAM)
+    if until is not None:
+        immoscout_store.record_status("rate_limited", listings_count=0, error=f"pause after 429 until {until:%H:%M} UTC")
         return {"ok": 1, "enabled": 1, "sent": 0, "rate_limited": 1}
     try:
         all_listings = _fetch_listings()
+        _succeeded(POTSDAM)
     except RateLimited as exc:
         immoscout_store.record_status("rate_limited", listings_count=0, error=str(exc))
         return {"ok": 1, "enabled": 1, "sent": 0, "rate_limited": 1}

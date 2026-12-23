@@ -244,9 +244,15 @@ def _drop_gone_user(user_id: int) -> int:
     """
     from user_handlers import housing_leave
 
-    if not housing_tier.is_gone(user_id):
+    if housing_tier.is_gone(user_id):
+        pass
+    elif housing_tier.ever_gone(user_id):
+        # 23.12.2026: повторна спроба після давньої позначки (housing_tier.GONE_RETRY) не вдалась -
+        # це не новий «Заблокували бота» у зведенні, лише «blocked_send».
+        housing_tier.note_gone(user_id)
+    else:
         housing_leave.record(user_id, "blocked")
-    housing_tier.note_gone(user_id)
+        housing_tier.note_gone(user_id, persist=False)
     session = DBSession()
     try:
         removed = session.query(HousingPendingDelivery).filter(HousingPendingDelivery.user_id == user_id).delete()

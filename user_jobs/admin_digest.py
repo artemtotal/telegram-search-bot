@@ -238,6 +238,14 @@ def ack(upto_ts: float) -> None:
 def _still_failing(source: str) -> Optional[bool]:
     """True - ещё сломано, False - уже прошло, None - по этому источнику статуса нет."""
     prefix = source.split(":", 1)[0]
+    if prefix == "stale":   # 23.12.2026: сторож застывших источников (housing_stale_watch)
+        try:
+            from user_jobs import housing_stale_watch
+
+            return housing_stale_watch.still_stale(source)
+        except Exception:
+            logger.exception("Could not check whether %s is still stale", source)
+            return None
     try:
         from sqlalchemy import text as sql
         from database import DBSession
