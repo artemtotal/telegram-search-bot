@@ -542,5 +542,57 @@ class AnswersLineTests(_Tmp):
         self.assertEqual([(b['key'], b['kind']) for b in boxed], [('answers', 'week')])
 
 
+class PayLineTests(_Tmp):
+    """24.12.2026: строка «Оплаты» (pay_autocheck.digest_item) при QUIET_RULES=1: не через копилку («Сломано»)."""
+
+    def collect(self, pay, weekly=False, alerts=()):
+        from user_handlers import housing_monitor as hm
+        for source, text, kind in alerts:
+            admin_digest.queue(source, text, kind=kind)
+        with mock.patch.object(eq, 'leave_part', return_value=([], [])), \
+                mock.patch('user_jobs.kleinanzeigen_block.summary_lines', return_value=[]), \
+                mock.patch.object(eq, 'weekly_due', return_value=weekly), \
+                mock.patch.object(eq, 'weekly_part', return_value=[]), \
+                mock.patch.object(hm, '_display_name', lambda c: 'x'), \
+                mock.patch('user_handlers.kb_auto.digest_item', return_value=None), \
+                mock.patch('user_handlers.pay_autocheck.digest_item', **pay) as item:
+            out = eq.collect(mock.MagicMock(), datetime.utcnow() - timedelta(days=1), datetime.utcnow())
+        return out, item
+
+    def test_shadow_first_days_go_to_for_information(self):
+        info = {'key': 'pay_auto', 'kind': 'info', 'text': '💳 <b>Оплаты</b> · день 2 из 7 (режим: shadow): проверка в тени: принял бы 1 из 2'}
+        (need, broken, week, *_), item = self.collect({'return_value': info})
+        self.assertEqual((need, broken), ([], []))
+        text = eq.render(need, broken, week, datetime.utcnow())
+        self.assertIn('<b>Для сведения</b>\n💳 <b>Оплаты</b> · день 2 из 7', text)
+        self.assertFalse(item.call_args.kwargs['weekly'])
+
+    def test_waiting_receipts_need_the_owner(self):
+        need_item = {'key': 'pay_auto', 'kind': 'need', 'text': '💳 <b>Оплаты</b> (режим: shadow): ждут тебя: 2'}
+        (need, broken, week, *_), _ = self.collect({'return_value': need_item})
+        self.assertEqual([n['key'] for n in need], ['pay_auto'])
+        self.assertIn('<b>Требует тебя: 1</b>', eq.render(need, broken, week, datetime.utcnow()))
+
+    def test_weekly_line_goes_to_the_week_block(self):
+        week_item = {'key': 'week:pay_auto', 'kind': 'week', 'text': '💳 <b>Оплаты</b> за неделю (режим: auto): приняты сами 3 (2190 грн)'}
+        (need, broken, week, *_), item = self.collect({'return_value': week_item}, weekly=True)
+        self.assertTrue(item.call_args.kwargs['weekly'])
+        self.assertIn('<b>За неделю</b>\n💳 <b>Оплаты</b> за неделю', eq.render(need, broken, week, datetime.utcnow()))
+
+    def test_off_adds_nothing(self):
+        (need, broken, week, *_), _ = self.collect({'return_value': None})
+        self.assertEqual((need, broken, week), ([], [], []))
+
+    def test_crash_is_a_broken_line(self):
+        (need, broken, *_), _ = self.collect({'side_effect': RuntimeError('journal')})
+        self.assertIn('Оплаты', broken[0]['text'])
+
+    def test_old_queue_line_would_have_been_broken(self):
+        # почему не копилка: событие pay_auto:day с kind info правила тишины показали бы в «Сломано»
+        (need, broken, *_), _ = self.collect({'return_value': None},
+                                             alerts=[('pay_auto:day', 'Оплаты: 0 приняты сами (0 грн), 1 ждут тебя', 'info')])
+        self.assertEqual([b['key'] for b in broken], ['pay_auto:day'])
+
+
 if __name__ == '__main__':
     unittest.main()

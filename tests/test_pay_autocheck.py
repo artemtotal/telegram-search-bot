@@ -61,7 +61,7 @@ def answer(amount=730, op="OP-10001", minutes_ago=5, **kw):
     return data
 
 
-class PayAutoTest(unittest.TestCase):
+class _PayBase(unittest.TestCase):
     MODULES = (housing_payment, housing_access_store, housing_tier, user_settings_store, housing_pay_store, pay_autocheck)
 
     def setUp(self):
@@ -126,6 +126,8 @@ class PayAutoTest(unittest.TestCase):
     def _decisions(self):
         return [r["decision"] for r in pay_autocheck.journal()._read("SELECT decision FROM pay_auto_log ORDER BY id")]
 
+
+class PayAutoTest(_PayBase):
     # --- off --------------------------------------------------------------------------------
     def test_off_is_exactly_as_before(self):
         payment_id, photo = self._pay()
@@ -348,8 +350,155 @@ class PayAutoTest(unittest.TestCase):
         self.assertEqual(len([c for c in self.context.bot.send_message.call_args_list
                               if c.kwargs.get("chat_id") == ADMIN]), 1)
 
+    # --- стык с истечением «жду чек» (housing_stale_states, ветка жилья 23.12) --------------------------
+    def test_receipt_to_an_expired_payment_is_not_checked(self):
+        pay_autocheck.journal().set_setting("mode", "auto")
+        housing_payment.handle_callback(_callback("housing:pay:m:3"), self.context)
+        payment = housing_payment.open_payment(USER)
+        housing_payment._set_status(payment.id, "expired")
+        housing_payment.handle_receipt(_photo(), self.context)
+        rc.ask_model.assert_not_called()
+        self.assertEqual(self._payment(payment.id).status, "expired")
+        self.assertEqual(self._decisions(), [])
+
+    def test_expiry_job_during_the_check_does_not_touch_the_receipt(self):
+        import database
+        from user_jobs import housing_stale_states
+
+        pay_autocheck.journal().set_setting("mode", "auto")
+        counted = []
+
+        def ask(*a, **k):   # пока модель читает чек, вечернее истечение (даже «через месяц») его не трогает
+            with mock.patch.object(database, "DBSession", sessionmaker(bind=self.engine)):
+                counted.append(housing_stale_states.expire_payments(datetime.utcnow() + timedelta(days=30)))
+            return self.answer, "fake/model"
+
+        rc.ask_model.side_effect = ask
+        payment_id, _ = self._pay()
+        self.assertEqual(counted, [0])
+        self.assertEqual(self._payment(payment_id).status, "approved")
+
+    def test_payment_closed_during_the_check_goes_to_the_owner(self):
+        pay_autocheck.journal().set_setting("mode", "auto")
+
+        def ask(*a, **k):
+            session = self._session()
+            try:
+                row = session.query(HousingPayment).order_by(HousingPayment.id.desc()).first()
+                row.status = "expired"
+                session.commit()
+            finally:
+                session.close()
+            return self.answer, "fake/model"
+
+        rc.ask_model.side_effect = ask
+        payment_id, _ = self._pay()
+        # сам не принял; карточка владельцу, как при старом пути (чек есть - решает он, статус снова «sent»)
+        self.assertNotEqual(self._payment(payment_id).status, "approved")
+        cards = self._admin_cards()
+        self.assertEqual(len(cards), 1)
+        self.assertIn("оплата вже не чекає чека", cards[0]["caption"])
+        self.assertEqual(self._decisions(), ["owner"])
+
     def test_default_limit_is_the_most_expensive_offer(self):
         self.assertEqual(pay_autocheck.rules().max_amount, housing_payment.amount_uah(6, 48.3))
+
+
+class DigestItemTests(_PayBase):
+    """24.12.2026: строка «Оплаты» в сводке 21:00 по правилам тишины (как kb_auto.digest_item)."""
+
+    def window(self):
+        until = datetime.utcnow() + timedelta(minutes=1)
+        return until - timedelta(days=1), until
+
+    def item(self, weekly=False, now=None):
+        since, until = self.window()
+        return pay_autocheck.digest_item(since, until, weekly=weekly, now=now)
+
+    def set_mode(self, value):
+        update = SimpleNamespace(effective_user=_user(ADMIN), effective_message=mock.MagicMock(text=f"/payauto {value}"))
+        pay_autocheck.command(update, self.context)
+
+    def decide_all(self):
+        session = self._session()
+        try:
+            ids = [p.id for p in session.query(HousingPayment).filter(HousingPayment.status == "sent").all()]
+        finally:
+            session.close()
+        for payment_id in ids:
+            housing_payment._set_status(payment_id, "approved")
+
+    def test_off_gives_no_line_and_no_file(self):
+        self.assertIsNone(self.item())
+        self.assertIsNone(self.item(weekly=True))
+        self.assertFalse(os.path.exists(pay_autocheck.JOURNAL_PATH))
+
+    def test_off_old_digest_queues_nothing(self):
+        with mock.patch("user_jobs.admin_digest.queue") as queue, mock.patch.dict(os.environ, {"QUIET_RULES": "0"}):
+            pay_autocheck.daily_line_job(self.context)
+        queue.assert_not_called()
+
+    def test_shadow_first_days_every_evening_even_without_receipts(self):
+        self.set_mode("shadow")
+        item = self.item()
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("день 1 из 7", item["text"])
+        self.assertIn("проверка в тени: чеков не было", item["text"])
+
+    def test_shadow_counts_would_accept_x_of_y(self):
+        self.set_mode("shadow")
+        self._pay()
+        self.answer, self.files = answer(amount=250, op="OP-3", minutes_ago=60 * 24 * 3), [_png(3)]
+        self._pay(months=1, user_id=778, message_id=57)
+        self.decide_all()                                             # владелец уже нажал кнопки
+        item = self.item()
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("принял бы 1 из 2", item["text"])
+        self.assertNotIn("ждут тебя", item["text"])
+
+    def test_receipts_waiting_for_the_owner_need_him(self):
+        self.set_mode("shadow")
+        self._pay()
+        item = self.item()
+        self.assertEqual(item["kind"], "need")
+        self.assertIn("ждут тебя: 1", item["text"])
+        self.assertIn("принял бы 1 из 1", item["text"])
+
+    def test_after_seven_days_only_weekly(self):
+        self.set_mode("auto")
+        pay_autocheck.journal().set_setting("mode_since", rc._iso(datetime.now(timezone.utc) - timedelta(days=8)))
+        self._pay()                                                   # принят сам, ждать нечего
+        self.assertIsNone(self.item())
+        item = self.item(weekly=True)
+        self.assertEqual((item["key"], item["kind"]), ("week:pay_auto", "week"))
+        self.assertIn("приняты сами 1 (730 грн)", item["text"])
+        self.assertIn("за неделю", item["text"])
+
+    def test_new_mode_starts_a_new_period(self):
+        self.set_mode("shadow")
+        pay_autocheck.journal().set_setting("mode_since", rc._iso(datetime.now(timezone.utc) - timedelta(days=9)))
+        self.assertIsNone(self.item())
+        self.set_mode("auto")
+        item = self.item()
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("день 1 из 7 (режим: auto)", item["text"])
+        self.set_mode("auto")                                         # повтор без перерыва дату не трогает
+        self.assertIn("день 1 из 7", self.item()["text"])
+
+    def test_env_mode_is_noticed_by_the_digest(self):
+        with mock.patch.dict(os.environ, {"PAY_AUTO_MODE": "shadow"}):
+            item = self.item()
+        self.assertIn("день 1 из 7 (режим: shadow)", item["text"])
+
+    def test_quiet_rules_do_not_put_the_line_into_the_alert_queue(self):
+        self.set_mode("shadow")
+        self._pay()
+        with mock.patch("user_jobs.admin_digest.queue") as queue, mock.patch.dict(os.environ, {"QUIET_RULES": "1"}):
+            pay_autocheck.daily_line_job(self.context)
+        queue.assert_not_called()
+        with mock.patch("user_jobs.admin_digest.queue") as queue, mock.patch.dict(os.environ, {"QUIET_RULES": "0"}):
+            pay_autocheck.daily_line_job(self.context)
+        self.assertEqual(queue.call_args.args[0], "pay_auto:day")
 
 
 if __name__ == "__main__":

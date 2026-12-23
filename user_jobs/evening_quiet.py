@@ -14,7 +14,9 @@ C:\\opt\\scheduled\\lichnoe-2312\\6-digest.md.
 - раз в неделю (QUIET_WEEKLY_DAY, воскресенье) блок «За неделю»: короткие счётчики для сведения;
 - строки «Требует тебя» и «Сломано» уходят ещё и в общий ящик (user_jobs/digest_inbox), если он включён;
 - строка автоответов (kb_auto.digest_item, 24.12.2026): первые 14 дней режима auto — каждый вечер
-  в блоке «Для сведения», убрали ответ бота или автопауза — «Требует тебя», дальше — раз в неделю.
+  в блоке «Для сведения», убрали ответ бота или автопауза — «Требует тебя», дальше — раз в неделю;
+- строка «Оплаты» (pay_autocheck.digest_item, 24.12.2026) по тому же образцу: режим off — нет строки;
+  чеки ждут владельца — «Требует тебя»; первые 7 вечеров shadow/auto — «Для сведения»; дальше — раз в неделю.
 
 Ничего не шлёт само, кроме сводки в daily_job. Сигнатура admin_digest.queue не меняется.
 """
@@ -572,6 +574,17 @@ def collect(bot, since: datetime, until: datetime, now: Optional[float] = None):
                 broken = [b for b in broken if b.get("key") != "answers:rollback"]
         else:
             week.append(answers)   # "week" — в блок «За неделю», "info" — отдельным блоком «Для сведения»
+    try:
+        # 24.12.2026: строка автопроверки чеков (pay_autocheck.digest_item): off — нет; чеки ждут владельца —
+        # «Требует тебя»; первые 7 вечеров shadow/auto — «Для сведения» («принял бы X из Y»); дальше — раз в неделю
+        from user_handlers import pay_autocheck  # noqa: PLC0415
+
+        pay = pay_autocheck.digest_item(since, until, weekly=weekly)
+    except Exception:
+        pay = None
+        broken.append(_failed_part("Оплаты"))
+    if pay:
+        (need if pay["kind"] == "need" else week).append(pay)
     return need, broken, week, upto, quiet, surge
 
 

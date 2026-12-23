@@ -16,7 +16,9 @@
 Предохранители: не больше N автооплат на человека за 30 дней (2), предел суммы одной автооплаты (самый дорогой
 тариф/пакет), оплата по запрошенню друга - всегда владельцу. Раз в неделю (вс 20:45 Берлин) список автопринятых
 с кнопкой «не прийшло» = откат (та же кнопка «Відхилити» + возврат доступа к состоянию до оплаты).
-Строка в вечерней сводке (20:50, копилка admin_digest): «Оплаты: N приняты сами (сумма), M ждут тебя».
+Строка в вечерней сводке: по правилам тишины (QUIET_RULES=1) - digest_item, её берёт evening_quiet.collect
+(off - нет, ждут владельца - «Требует тебя», первые 7 вечеров shadow/auto - «Для сведения», дальше раз в неделю);
+при старой сводке (QUIET_RULES=0) - 20:50 в копилку admin_digest: «Оплаты: N приняты сами (сумма), M ждут тебя».
 """
 import html
 import json
@@ -513,7 +515,14 @@ def daily_line(now: Optional[datetime] = None) -> str:
 
 
 def daily_line_job(context) -> None:
+    """20:50: строка в копилку для СТАРОЙ сводки (QUIET_RULES=0). По правилам тишины копилка - это «Сломано»,
+    поэтому там строку берёт evening_quiet.collect через digest_item, а сюда ничего не кладём."""
     try:
+        from user_jobs import evening_quiet
+
+        if evening_quiet.enabled():
+            track_mode()
+            return
         line = daily_line()
         if line:
             from user_jobs import admin_digest
@@ -521,6 +530,97 @@ def daily_line_job(context) -> None:
             admin_digest.queue("pay_auto:day", line, kind="info")
     except Exception:
         logger.exception("pay_autocheck: daily line failed")
+
+
+# --- строка сводки 21:00 по правилам тишины (24.12.2026, по образцу kb_auto.digest_item) ----------------------
+# Период shadow или auto начинается при каждом переходе режима (off -> shadow, shadow -> auto, auto -> off -> auto):
+# первые DIGEST_DAILY_DAYS вечеров строка идёт каждый вечер, дальше раз в неделю. Начало периода и последний
+# замеченный режим - в настройках журнала (mode_since, seen_mode). В режиме off файл журнала не создаётся.
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+DIGEST_DAILY_DAYS = _env_int("PAY_AUTO_DIGEST_DAYS", 7)
+
+
+def track_mode(now: Optional[datetime] = None) -> str:
+    """Помнить режим и начало текущего периода shadow/auto. Кличут команда /payauto, задание 20:50 и сама сводка
+    (режим мог смениться переменной PAY_AUTO_MODE при пересоздании). Пишет только при смене. Возвращает mode()."""
+    current = mode()
+    if current == "off" and not os.path.exists(JOURNAL_PATH):
+        return current
+    try:
+        j = journal()
+        if j.get_setting("seen_mode") != current:
+            j.set_setting("seen_mode", current)
+            if current != "off":
+                j.set_setting("mode_since", rc._iso(now))
+                logger.info("pay_autocheck: mode %s from now on, evening line every day for %s days",
+                            current, DIGEST_DAILY_DAYS)
+    except Exception:
+        logger.exception("pay_autocheck: could not remember the mode change")
+    return current
+
+
+def mode_since() -> Optional[datetime]:
+    if not os.path.exists(JOURNAL_PATH):
+        return None
+    return rc._parse_iso(journal().get_setting("mode_since") or "")
+
+
+def _window_numbers(since: datetime, until: datetime) -> Dict[str, float]:
+    since, until = rc._aware_utc(since), rc._aware_utc(until)
+    own = journal().day_stats(since, until) if os.path.exists(JOURNAL_PATH) else rc._stats([])
+    peers = [s for s in (rc.peer_stats(p, since, until) for p in PEER_JOURNALS) if s]
+    out = {key: own[key] + sum(s[key] for s in peers) for key in ("auto", "auto_sum", "shadow_yes", "shadow_no")}
+    out["peer_active"] = any(s["auto"] or s["shadow_yes"] or s["shadow_no"] for s in peers)
+    return out
+
+
+def _digest_text(n: Dict[str, float], current: str, label: str, waiting: int) -> str:
+    parts = []
+    if current == "auto" or n["auto"]:
+        parts.append(f"приняты сами {int(n['auto'])} ({int(n['auto_sum'])} грн)")
+    checked = int(n["shadow_yes"] + n["shadow_no"])
+    if checked:
+        parts.append(f"проверка в тени: принял бы {int(n['shadow_yes'])} из {checked}")
+    elif current == "shadow":
+        parts.append("проверка в тени: чеков не было")
+    if waiting:
+        parts.append(f"ждут тебя: {waiting}")
+    return f"💳 <b>Оплаты</b>{label} (режим: {current}): " + "; ".join(parts)
+
+
+def digest_item(since: datetime, until: datetime, weekly: bool = False,
+                now: Optional[datetime] = None) -> Optional[dict]:
+    """Строка «Оплаты» для сводки 21:00 по правилам тишины. None - строки нет.
+
+    - off (и рекламный бот за сутки сам ничего не проверял) - строки нет;
+    - чеки ждут решения владельца (M > 0) - всегда «Требует тебя» (kind "need");
+    - первые DIGEST_DAILY_DAYS вечеров shadow/auto - каждый вечер «Для сведения» (kind "info"), в тени
+      «принял бы X из Y», даже если чеков не было;
+    - дальше раз в неделю (weekly=True) одной строкой за 7 дней в «За неделю» (kind "week").
+    Ошибка журнала - исключение: evening_quiet.collect покажет «не собрался раздел»."""
+    now = rc._aware_utc(now) or datetime.now(timezone.utc)
+    current = track_mode(now)
+    n = _window_numbers(since, until)
+    if current == "off" and not n["peer_active"]:
+        return None
+    waiting = _waiting_housing() + (_waiting_ads() or 0)
+    started = mode_since() if current != "off" else None
+    if waiting:
+        return {"key": "pay_auto", "kind": "need", "text": _digest_text(n, current, "", waiting)}
+    if current == "off" or started is None or now - started < timedelta(days=max(0, DIGEST_DAILY_DAYS)):
+        label = "" if current == "off" else f" · день {1 if started is None else (now - started).days + 1} из {DIGEST_DAILY_DAYS}"
+        return {"key": "pay_auto", "kind": "info", "text": _digest_text(n, current, label, 0)}
+    if not weekly:
+        return None
+    week = _window_numbers(rc._aware_utc(until) - timedelta(days=7), until)
+    return {"key": "week:pay_auto", "kind": "week", "text": _digest_text(week, current, " за неделю", 0)}
 
 
 WEEK_MAX_BACK = timedelta(days=35)
@@ -611,6 +711,7 @@ def command(update, context) -> None:
     value = parts[2].strip() if len(parts) > 2 else ""
     if arg in rc.MODES:
         journal().set_setting("mode", arg)
+        track_mode()
     elif arg in ("per30", "per7", "maxsum") and value.isdigit():
         journal().set_setting(arg, value)
     elif arg == "payee" and value:

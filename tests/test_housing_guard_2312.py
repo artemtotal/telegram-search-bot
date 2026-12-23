@@ -385,6 +385,14 @@ class ExpiryTests(_Base):
             self.assertEqual(housing_stale_states.run(T0), {"payments": 0, "drafts": 0})
         self.assertEqual(len([e for e in admin_digest.pending() if e["source"] == "housing:expired"]), 1)
 
+    def test_payment_that_still_takes_a_receipt_never_expires(self):
+        # 24.12.2026, стык с автопроверкой чеков: срок не короче окна приёма чека (3 дня) + сутки,
+        # даже если HOUSING_PAY_RECEIPT_EXPIRE_DAYS поставить 1 — иначе чек истекал бы посреди проверки
+        two, five = self._payment("awaiting_receipt", 2), self._payment("awaiting_receipt", 5)
+        with mock.patch.object(housing_stale_states, "PAY_EXPIRE_DAYS", 1):
+            self.assertEqual(housing_stale_states.expire_payments(T0), 1)
+        self.assertEqual(self._statuses(), {two: "awaiting_receipt", five: "expired"})
+
 
 if __name__ == "__main__":
     unittest.main()
