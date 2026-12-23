@@ -80,6 +80,7 @@ class AdminDigestTests(unittest.TestCase):
         self.assertIn("Квартира N", text)
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class DailyJobTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 from unittest.mock import Mock, patch
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +23,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base, SlowSearch
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class AiProviderTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)

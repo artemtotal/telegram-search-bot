@@ -409,6 +409,7 @@ class JourneyStoreTests(_InMemoryDb):
         self.assertFalse(housing_journey_store.save_survey_answer(1, 'price'))
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class FilterReportTests(_InMemoryDb):
     def test_saving_a_filter_schedules_the_report_and_records_the_first_filter(self):
         context = SimpleNamespace(job_queue=mock.Mock())
@@ -515,6 +516,7 @@ class FilterReportTests(_InMemoryDb):
         bot.send_message.assert_not_called()
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class FollowupTests(_InMemoryDb):
     def test_a_visitor_without_a_filter_gets_one_nudge(self):
         housing_journey_store.touch_menu(777)
@@ -568,6 +570,7 @@ class FollowupTests(_InMemoryDb):
         self.assertIn('вже відповіли', query.answer.call_args.args[0])
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class SurveyHardFollowupTests(_InMemoryDb):
     def _press(self, data, context):
         query = SimpleNamespace(data=data, answer=mock.Mock(), edit_message_text=mock.Mock())

@@ -137,6 +137,7 @@ class SupportTest(_Base):
             self.assertEqual(support.home_rows(USER), [])
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class BookedTest(_Base):
     def test_dp_document_booked_unsubscribes_and_offers_support(self):
         self._subscribe(equeue_monitor.SERVICE_KEY)

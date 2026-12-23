@@ -285,6 +285,19 @@ def _fetch_category_messages(session, chat_ids, keywords, days, limit) -> List[s
 
 # ── Main job ──────────────────────────────────────────────────────────────────
 
+def _faq_quiet(added: int, total: int) -> bool:
+    """23.12.2026: итог автообучения (вс 04:00, ночью) админу не шлём — только журнал тишины.
+    В сводку попадёт строка, если FAQ не пополнялся QUIET_FAQ_STALE_WEEKS недель подряд. QUIET_RULES=0 — как было."""
+    try:
+        from user_jobs import evening_quiet
+
+        return evening_quiet.info_instead_of_message("faq:learn", f"FAQ автообучение: +{added}", added=int(added),
+                                                     total=int(total))
+    except Exception:
+        logger.exception("Could not note the FAQ result quietly")
+        return False
+
+
 def run_faq_learn(context: CallbackContext) -> None:
     """Scheduler entry point — immediately hands off to a daemon thread
     so the job-queue thread is freed and the bot stays responsive."""
@@ -357,7 +370,7 @@ def _faq_learn_worker(context: CallbackContext) -> None:
 
     if not new_entries:
         logger.info(f"No new FAQ entries found this week ({total_cats} categories checked)")
-        if ADMIN_ID is not None:
+        if ADMIN_ID is not None and not _faq_quiet(0, len(existing_faq)):
             try:
                 context.bot.send_message(
                     chat_id=ADMIN_ID,
@@ -397,6 +410,8 @@ def _faq_learn_worker(context: CallbackContext) -> None:
     chunk_size_tg = 3800
     if ADMIN_ID is None:
         logger.warning("ADMIN_ID is not set; FAQ summary notification skipped")
+        return
+    if _faq_quiet(len(new_entries), len(updated_faq)):
         return
     for i in range(0, len(full_text), chunk_size_tg):
         try:

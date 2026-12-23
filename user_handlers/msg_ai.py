@@ -1867,8 +1867,18 @@ def daily_slow_search_summary_job(context: CallbackContext) -> None:
     text = slow_search_summary_text(until - timedelta(days=1), until)
     if not text:
         return
-    from user_jobs import admin_digest
+    from user_jobs import admin_digest, digest_inbox, evening_quiet
 
+    if evening_quiet.enabled():
+        # 23.12.2026: отдельным сообщением только если медленных много или есть оборвавшиеся; иначе неделя
+        if not evening_quiet.slow_is_broken(until - timedelta(days=1), until):
+            return
+        from html import escape as _esc
+
+        first = _esc(text.splitlines()[0])
+        if digest_inbox.configured() and digest_inbox.put([{"key": "slow_search", "kind": "broken", "text": first}]) \
+                and not digest_inbox.old_style_wanted():
+            return
     ok, reason = admin_digest.send_with_retry(context.bot, ADMIN_ID, text, html_mode=False)
     if ok:
         logger.info("Сводка медленных поисков ушла: %s знаков", len(text))
