@@ -44,7 +44,10 @@ DEFAULT_MODELS = ("codex/gpt-5.6-luna-low", "gemini/gemini-3-flash-preview")
 DEFAULT_TZ = "Europe/Kyiv"            # чеки украинских банков показывают киевское время
 MAX_AGE_HOURS = 48
 FUTURE_SLACK = timedelta(minutes=10)  # часы телефона и сервера могут расходиться
-BEFORE_CHOICE_SLACK = timedelta(minutes=30)
+# Чек читается как киевское время, а снимок экрана с телефона в Германии показывает берлинское (на час меньше):
+# оплата через 10 минут после выбора выглядела бы «раньше выбора». Запас 90 минут (проверка 23.12).
+BEFORE_CHOICE_SLACK = timedelta(minutes=90)
+MAX_TOTAL_7D = 10                     # всех автооплат одного бота за 7 дней: дальше - владельцу (предел убытка)
 PHASH_THRESHOLD = 6                   # из 256 бит: пережатая/уменьшенная копия того же снимка
 DUP_DAYS = 400
 MODEL_TIMEOUT = 25
@@ -313,6 +316,29 @@ def _num(value: Any) -> Optional[float]:
         return None
 
 
+def _yes(value: Any) -> bool:
+    """Строго «да»: true или строка "true"/"yes". Строка "false" - НЕ да (bool("false") было бы True)."""
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("true", "yes", "1")
+
+
+def _no(value: Any) -> bool:
+    """Строго «нет»: false или строка "false"/"no"."""
+    if isinstance(value, bool):
+        return not value
+    return str(value).strip().lower() in ("false", "no", "0") if value is not None else False
+
+
+def _str_list(value: Any) -> List[str]:
+    """Список строк из ответа модели; строка "amount, date" - тоже список (иначе сомнение модели терялось)."""
+    if value is None or value is False:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(x) for x in value if str(x).strip()]
+    return [x.strip() for x in re.split(r"[,;]", str(value)) if x.strip()]
+
+
 def _digits4(value: Any) -> str:
     d = re.sub(r"\D", "", str(value or ""))
     return d[-4:] if len(d) >= 4 else ""
@@ -344,17 +370,15 @@ class Reading:
             status = "unknown"
         cur = str(data.get("currency") or "").strip().upper()
         cur = {"ГРН": "UAH", "₴": "UAH", "UAN": "UAH", "HRN": "UAH", "€": "EUR", "$": "USD"}.get(cur, cur)
-        unclear = data.get("unclear") or []
-        signs = data.get("edit_signs") or []
-        if not isinstance(signs, list):
-            signs = [str(signs)]
+        unclear = _str_list(data.get("unclear"))
+        signs = _str_list(data.get("edit_signs"))
         # Прямые вопросы про шрифт и фон суммы: «нет» на любой - это признак правки.
-        if data.get("font_consistent") is False:
+        if _no(data.get("font_consistent")):
             signs = ["font differs around amount/date/name"] + list(signs)
-        if data.get("background_uniform") is False:
+        if _no(data.get("background_uniform")):
             signs = ["background patch behind amount/date/name"] + list(signs)
         return cls(
-            is_receipt=bool(data.get("is_receipt")),
+            is_receipt=_yes(data.get("is_receipt")),
             status=status,
             amount=_num(data.get("amount")),
             commission=_num(data.get("commission")),
@@ -367,17 +391,18 @@ class Reading:
             payer_card_last4=_digits4(data.get("payer_card_last4")),
             bank=str(data.get("bank") or "").strip()[:40],
             operation_id=str(data.get("operation_id") or "").strip()[:64],
-            unclear=[str(x)[:30] for x in unclear if str(x).strip()][:10] if isinstance(unclear, list) else ["?"],
-            edit_signs=[str(x)[:120] for x in signs if str(x).strip()][:5],
-            looks_genuine=bool(data.get("looks_genuine")),
+            unclear=[x[:30] for x in unclear][:10],
+            edit_signs=[x[:120] for x in signs][:5],
+            looks_genuine=_yes(data.get("looks_genuine")),
         )
 
     def paid_amount(self) -> Optional[float]:
-        """Сумма получателю: прочитанная amount, иначе total минус показанная комиссия."""
+        """Сумма получателю: прочитанная amount, иначе total минус показанная комиссия.
+        Знак не важен: списание в банке часто показано как «-250,00»."""
         if self.amount is not None:
-            return self.amount
+            return abs(self.amount)
         if self.total is not None:
-            return self.total - (self.commission or 0.0)
+            return abs(self.total) - abs(self.commission or 0.0)
         return None
 
     def op_key(self) -> str:
@@ -480,6 +505,7 @@ class Rules:
     max_amount: float = 0.0                  # 0 - без предела
     max_per_30d: int = 2
     phash_threshold: int = PHASH_THRESHOLD
+    max_total_7d: int = MAX_TOTAL_7D         # всех автооплат этого бота за 7 дней; меньше 0 - без предела
 
 
 def _tz(name: str):
@@ -602,6 +628,7 @@ TEXTS = {
         "duplicate": "чек уже був {date} ({where})",
         "limit_count": "вже {n} автооплат за 30 днів",
         "limit_sum": "сума більша за межу автоприйому ({max} грн)",
+        "limit_total": "вже {n} автооплат за 7 днів у боті",
         "referral": "оплата за запрошенням: вирішуєш ти",
         "new_client": "новий клієнт: приклад реклами дивишся ти",
         "model_down": "модель недоступна",
@@ -643,6 +670,7 @@ TEXTS = {
         "duplicate": "чек уже был {date} ({where})",
         "limit_count": "уже {n} автооплат за 30 дней",
         "limit_sum": "сумма больше предела автоприёма ({max} грн)",
+        "limit_total": "уже {n} автооплат за 7 дней в боте",
         "referral": "оплата по приглашению: решаешь ты",
         "new_client": "новый клиент: пример рекламы смотришь ты",
         "model_down": "модель недоступна",
@@ -889,6 +917,12 @@ class Journal:
             peer = 0
         return own + peer
 
+    def auto_count_bot(self, days: int = 7, now: Optional[datetime] = None) -> int:
+        """Все автооплаты этого бота за `days` дней (общий предел: сколько может пройти фальшивых за неделю)."""
+        since = _iso((_aware_utc(now) or datetime.now(timezone.utc)) - timedelta(days=days))
+        return int(self._read("SELECT COUNT(*) AS n FROM pay_auto_log WHERE bot = ? AND decision = 'auto_approved' "
+                              "AND rolled_back_at IS NULL AND created_at >= ?", (self.bot, since))[0]["n"])
+
     def auto_list(self, since: datetime, until: Optional[datetime] = None) -> List[sqlite3.Row]:
         until = until or datetime.now(timezone.utc) + timedelta(days=1)
         return self._read("SELECT * FROM pay_auto_log WHERE decision = 'auto_approved' AND created_at >= ? "
@@ -936,6 +970,12 @@ class Journal:
                 same = True
             elif minute and payer and paid is not None and row["dt_minute"] == minute and row["payer_last4"] == payer \
                     and row["amount"] is not None and abs(float(row["amount"]) - paid) < 0.005:
+                same = True
+            elif minute and paid is not None and row["dt_minute"] == minute and not (payer and row["payer_last4"]) \
+                    and not (op and row["op_key"]) \
+                    and row["amount"] is not None and abs(float(row["amount"]) - paid) < 0.005:
+                # Обрезанная или переснятая копия чека без номера операции и без карты плательщика: отпечаток
+                # картинки её не ловит (обрезка 20 бит из 256). Та же сумма в ту же минуту - владельцу.
                 same = True
             elif fp.phash and row["phash"] and hamming(fp.phash, row["phash"]) <= threshold \
                     and not (op and row["op_key"] and row["op_key"] != op) \
@@ -1008,11 +1048,25 @@ class Gateway:
 
 def check(data: Optional[bytes], *, unique_id: str, payment_id: int, user_id: int, expected: Expected, rules: Rules,
           gateway: Gateway, journal: Journal, extra: Sequence[Tuple[str, dict]] = (),
-          now: Optional[datetime] = None, ask: Optional[Callable] = None) -> Verdict:
+          now: Optional[datetime] = None, ask: Optional[Callable] = None,
+          remember: bool = False, log_id: Optional[int] = None) -> Verdict:
     """Полная проверка одного файла. `extra` - причины бота до модели (новый клиент, запрошенный друг...).
-    Модель вызывается всегда (кроме нечитаемого файла): журнал повторов нужен и для чеков, которые решает владелец."""
+    Модель вызывается всегда (кроме нечитаемого файла): журнал повторов нужен и для чеков, которые решает владелец.
+    remember=True: чек записывается в журнал ДО поиска повторов (проверка 23.12: раньше запись шла после, и один
+    чек, присланный одновременно к двум оплатам - с двух аккаунтов или в оба бота, - проходил дважды; «сначала
+    записать, потом искать» гарантирует, что хотя бы одна из двух проверок увидит другую)."""
     ask = ask or ask_model
     verdict = Verdict(reasons=list(extra))
+
+    def _remember() -> None:
+        if not remember:
+            return
+        try:
+            journal.remember(payment_id=payment_id, user_id=user_id, log_id=log_id, reading=verdict.reading,
+                             fp=verdict.fp, now=now)
+        except Exception:
+            logger.exception("receipt_check: could not remember the receipt fingerprint")
+
     if not data:
         verdict.reasons.append(("download", {}))
         return verdict
@@ -1020,6 +1074,7 @@ def check(data: Optional[bytes], *, unique_id: str, payment_id: int, user_id: in
     if kind is None:
         verdict.fp = fingerprint(data, None, unique_id)
         verdict.reasons.append(("format", {}))
+        _remember()
         return verdict
     plain = ""
     if kind == "pdf":
@@ -1041,6 +1096,7 @@ def check(data: Optional[bytes], *, unique_id: str, payment_id: int, user_id: in
     else:
         verdict.reading = Reading.from_model(parsed)
         verdict.reasons.extend(compare(verdict.reading, expected, rules, now))
+    _remember()
     try:
         dup = journal.find_duplicate(payment_id, verdict.reading, verdict.fp, rules.phash_threshold, now)
     except PeerUnreadable:
@@ -1054,4 +1110,8 @@ def check(data: Optional[bytes], *, unique_id: str, payment_id: int, user_id: in
         done = journal.auto_count(user_id, 30, now)
         if done >= rules.max_per_30d:
             verdict.reasons.append(("limit_count", {"n": done}))
+    if rules.max_total_7d >= 0:
+        total = journal.auto_count_bot(7, now)
+        if total >= rules.max_total_7d:
+            verdict.reasons.append(("limit_total", {"n": total}))
     return verdict

@@ -290,6 +290,64 @@ class PayAutoTest(unittest.TestCase):
         self.assertEqual(pay_autocheck.mode(), "shadow")
         self.assertIn("Режим: <b>shadow</b>", reply.call_args.args[0])
 
+    # --- независимая проверка 23.12: гонки, повторное нажатие, общий предел, пропущенное воскресенье ------
+    def test_same_receipt_from_two_accounts_at_once_is_accepted_once(self):
+        pay_autocheck.journal().set_setting("mode", "auto")
+        state = {"inner": False}
+
+        def ask(*a, **k):
+            if not state["inner"]:
+                state["inner"] = True
+                self._pay(months=3, user_id=778, message_id=60)   # второй аккаунт, тот же файл, пока первый ждёт модель
+            return self.answer, "fake/model"
+
+        rc.ask_model.side_effect = ask
+        first, _ = self._pay()
+        session = self._session()
+        try:
+            statuses = sorted(p.status for p in session.query(HousingPayment).all())
+        finally:
+            session.close()
+        self.assertEqual(statuses, ["approved", "sent"])
+        self.assertIn("чек уже був", self._admin_cards()[-1]["caption"])
+
+    def test_owner_button_after_auto_does_not_grant_twice(self):
+        pay_autocheck.journal().set_setting("mode", "auto")
+        payment_id, _ = self._pay()
+        expires = self._payment(payment_id).expires_at
+        ok, _ = pay_autocheck._press(self.context.bot, payment_id, approve=True)   # «Дозволити» ещё раз
+        self.assertTrue(ok)
+        self.assertEqual(self._payment(payment_id).expires_at, expires)
+        session = self._session()
+        try:
+            self.assertLess(abs((session.query(HousingAccessUser).get(USER).expires_at - expires).total_seconds()), 1)
+        finally:
+            session.close()
+
+    def test_total_cap_per_week_goes_to_owner(self):
+        pay_autocheck.journal().set_setting("mode", "auto")
+        pay_autocheck.journal().set_setting("per7", "1")
+        first, _ = self._pay()
+        self.assertEqual(self._payment(first).status, "approved")
+        self.answer, self.files = answer(op="OP-40004", payer_card_last4="6666"), [_png(5)]
+        second, _ = self._pay(months=3, user_id=778, message_id=58)
+        self.assertEqual(self._payment(second).status, "sent")
+        self.assertIn("вже 1 автооплат за 7 днів у боті", self._admin_cards()[-1]["caption"])
+
+    def test_weekly_list_survives_a_missed_sunday(self):
+        j = pay_autocheck.journal()
+        now = datetime.now(timezone.utc)
+        j.log(payment_id=1, user_id=USER, mode="auto", decision="auto_approved", reasons=[], reading=None,
+              expected=rc.Expected(amount=730), now=now - timedelta(days=10))
+        j.set_setting("week_sent_at", rc._iso(now - timedelta(days=14)))
+        pay_autocheck.weekly_job(self.context)
+        sent = [c for c in self.context.bot.send_message.call_args_list if c.kwargs.get("chat_id") == ADMIN]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("730 грн", sent[0].kwargs["text"])
+        pay_autocheck.weekly_job(self.context)                       # уже показан - второй раз не приходит
+        self.assertEqual(len([c for c in self.context.bot.send_message.call_args_list
+                              if c.kwargs.get("chat_id") == ADMIN]), 1)
+
     def test_default_limit_is_the_most_expensive_offer(self):
         self.assertEqual(pay_autocheck.rules().max_amount, housing_payment.amount_uah(6, 48.3))
 

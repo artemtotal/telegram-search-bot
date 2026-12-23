@@ -123,7 +123,8 @@ def card_last4() -> str:
 
 def rules() -> rc.Rules:
     return rc.Rules(max_amount=_int_setting("maxsum", "PAY_AUTO_MAX_UAH", default_max_uah()),
-                    max_per_30d=_int_setting("per30", "PAY_AUTO_MAX_PER_30D", 2))
+                    max_per_30d=_int_setting("per30", "PAY_AUTO_MAX_PER_30D", 2),
+                    max_total_7d=_int_setting("per7", "PAY_AUTO_MAX_PER_7D", rc.MAX_TOTAL_7D))
 
 
 def gateway() -> rc.Gateway:
@@ -275,14 +276,10 @@ def _run(bot, payment: HousingPayment, user_id: int, log_id: int, fetch, forward
             logger.exception("pay_autocheck: could not download the receipt of %s", user_id)
             data, unique_id = None, ""
         extra = [("referral", {})] if _referral_pending(payment) else []
+        # remember=True: отпечаток пишется в журнал до поиска повторов (один чек к двум оплатам одновременно).
         verdict = rc.check(data, unique_id=unique_id, payment_id=payment.id, user_id=user_id,
                            expected=expected_for(payment), rules=rules(), gateway=gateway(), journal=journal(),
-                           extra=extra)
-        try:
-            journal().remember(payment_id=payment.id, user_id=user_id, log_id=log_id, reading=verdict.reading,
-                               fp=verdict.fp)
-        except Exception:
-            logger.exception("pay_autocheck: could not remember the receipt fingerprint")
+                           extra=extra, remember=True, log_id=log_id)
         if m == "auto" and verdict.accept:
             current = _hp().get_payment(payment.id)
             if current is None or current.status not in ("awaiting_receipt", "sent"):
@@ -526,12 +523,29 @@ def daily_line_job(context) -> None:
         logger.exception("pay_autocheck: daily line failed")
 
 
-def week_items(now: Optional[datetime] = None) -> List[dict]:
+WEEK_MAX_BACK = timedelta(days=35)
+
+
+def _week_since(now: datetime) -> datetime:
+    """С прошлого отправленного списка (не просто 7 дней): бот лежал в воскресенье 20:45 - список той недели
+    не потеряется, придёт в следующее воскресенье вместе с новым. Не глубже 35 дней."""
+    since = now - timedelta(days=7)
+    try:
+        raw = journal().get_setting("week_sent_at") if os.path.exists(JOURNAL_PATH) else None
+    except Exception:
+        raw = None
+    last = rc._parse_iso(raw or "")
+    if last is not None and last < since:
+        since = max(last, now - WEEK_MAX_BACK)
+    return since
+
+
+def week_items(now: Optional[datetime] = None, since: Optional[datetime] = None) -> List[dict]:
     if not os.path.exists(JOURNAL_PATH):
         return []
     now = now or datetime.now(timezone.utc)
     out = []
-    for row in journal().auto_list(now - timedelta(days=7), now + timedelta(minutes=1)):
+    for row in journal().auto_list(since or now - timedelta(days=7), now + timedelta(minutes=1)):
         if row["rolled_back_at"]:
             continue
         try:
@@ -544,8 +558,8 @@ def week_items(now: Optional[datetime] = None) -> List[dict]:
     return out
 
 
-def week_message(now: Optional[datetime] = None):
-    items = week_items(now)
+def week_message(now: Optional[datetime] = None, since: Optional[datetime] = None):
+    items = week_items(now, since)
     if not items:
         return "", None
     lines = ["🧾 <b>Жильё: приняты сами за неделю</b> — сверь с банком:"]
@@ -559,9 +573,12 @@ def week_message(now: Optional[datetime] = None):
 
 def weekly_job(context) -> None:
     try:
-        text, keyboard = week_message()
+        now = datetime.now(timezone.utc)
+        text, keyboard = week_message(now, _week_since(now))
         if text:
             context.bot.send_message(chat_id=_hp().ADMIN_ID, text=text, parse_mode="HTML", reply_markup=keyboard)
+        if os.path.exists(JOURNAL_PATH):
+            journal().set_setting("week_sent_at", rc._iso(now))
     except Exception:
         logger.exception("pay_autocheck: weekly list failed")
 
@@ -574,11 +591,12 @@ def status_text() -> str:
     return (
         "💳 <b>Автопроверка чеков (жильё)</b>\n"
         f"Режим: <b>{mode()}</b>{env_note} — off как раньше, shadow «я бы принял» в карточке, auto принимает сам\n"
-        f"Предел: {r.max_per_30d} автооплат на человека за 30 дней, до {int(r.max_amount)} грн за раз\n"
+        f"Предел: {r.max_per_30d} автооплат на человека за 30 дней, до {int(r.max_amount)} грн за раз, "
+        f"всего {r.max_total_7d} за 7 дней\n"
         f"Получатель для сверки: {len(payee_names())} вариант(а) имени, карта *{html.escape(card_last4() or '—')}\n"
         f"За 7 дней: сами {week['auto']} ({int(week['auto_sum'])} грн), тебе {week['owner']}, "
         f"в тени: принял бы {week['shadow_yes']} из {week['shadow_yes'] + week['shadow_no']}\n\n"
-        "Менять: <code>/payauto off|shadow|auto</code>, <code>/payauto per30 2</code>, <code>/payauto maxsum 6300</code>, "
+        "Менять: <code>/payauto off|shadow|auto</code>, <code>/payauto per30 2</code>, <code>/payauto per7 10</code>, <code>/payauto maxsum 6300</code>, "
         "<code>/payauto payee Фамилия И.; Имя Ф.</code>, <code>/payauto card 1234</code>, <code>/payauto week</code>"
     )
 
@@ -593,7 +611,7 @@ def command(update, context) -> None:
     value = parts[2].strip() if len(parts) > 2 else ""
     if arg in rc.MODES:
         journal().set_setting("mode", arg)
-    elif arg in ("per30", "maxsum") and value.isdigit():
+    elif arg in ("per30", "per7", "maxsum") and value.isdigit():
         journal().set_setting(arg, value)
     elif arg == "payee" and value:
         journal().set_setting("payee", value)
