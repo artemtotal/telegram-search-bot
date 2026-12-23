@@ -146,17 +146,19 @@ def set_mode(value: str) -> None:
             json.dump(data, fh, ensure_ascii=False)
         os.replace(tmp, path)
         switches._cache["mtime"] = None
-    if value == "auto":
-        note_auto_enabled()
+    track_mode()
 
 
 # ── Пам'ять режиму для вечірнього зведення (24.12.2026) ────────────────────
-# Файл у томі налаштувань (поруч із bot_switches.json): {"auto_since": "<UTC>", "pauses": ["<UTC>", …]}.
-# auto_since — перше ввімкнення auto (не скидається при поверненні в чернетки й повторному ввімкненні);
-# pauses — коли бот сам повернувся в чернетки після прибрань (_after_removal).
+# Файл у томі налаштувань (поруч із bot_switches.json):
+# {"auto_since": "<UTC>", "seen_mode": "draft|auto|off", "pauses": ["<UTC>", …]}.
+# auto_since — початок поточного пробного періоду auto: перше ввімкнення, а також кожне нове ввімкнення після
+# того, як бот діяв не як auto (автопауза, /answers draft|off, аварійний AUTO_OFF свій чи спільний):
+# після такої перерви власник знову 14 вечорів поспіль бачить рядок. Перезапуск бота дату не скидає.
+# seen_mode — останній помічений режим (з урахуванням AUTO_OFF); pauses — коли бот сам повернувся в чернетки
+# після прибрань (_after_removal).
 
 _state_lock = threading.Lock()
-_auto_seen = {"done": False}
 
 
 def _auto_state_path() -> str:
@@ -181,18 +183,31 @@ def _save_auto_state(data: dict) -> None:
     os.replace(tmp, path)
 
 
-def note_auto_enabled(now: Optional[datetime] = None) -> None:
-    """Запам'ятати перше ввімкнення auto (лише якщо ще не записано)."""
+def track_mode(now: Optional[datetime] = None) -> str:
+    """Помітити дійсний режим (mode(), з AUTO_OFF) і початок пробного періоду auto. Повертає mode().
+
+    Кличуть set_mode, tick_job (раз на хвилину: режим міг змінитися правкою bot_switches.json чи файлом AUTO_OFF)
+    і саме зведення. Новий період: auto, а дати ще немає або перед цим помітили draft/off.
+    Пише файл лише при зміні."""
+    current = mode()
     try:
         with _state_lock:
             data = _auto_state()
-            if not data.get("auto_since"):
+            seen = data.get("seen_mode")
+            changed = False
+            if current == "auto" and (not data.get("auto_since") or seen in ("draft", "off")):
                 data["auto_since"] = _fmt(now or _now())
+                changed = True
+                logger.info("Auto answers: auto mode (re)enabled at %s, daily digest lines start again",
+                            data["auto_since"])
+            if seen != current:
+                data["seen_mode"] = current
+                changed = True
+            if changed:
                 _save_auto_state(data)
-                logger.info("Auto answers: auto mode first enabled at %s", data["auto_since"])
-        _auto_seen["done"] = True
     except Exception:
-        logger.exception("Auto answers: could not remember when auto was enabled")
+        logger.exception("Auto answers: could not remember the auto mode change")
+    return current
 
 
 def auto_since() -> Optional[datetime]:
@@ -939,9 +954,8 @@ def _to_draft(bot, row) -> None:
 
 def tick_job(context: CallbackContext) -> None:
     try:
-        # режим auto міг увімкнутися правкою bot_switches.json, а не командою: дата першого ввімкнення для зведення
-        if not _auto_seen["done"] and configured_mode() == "auto":
-            note_auto_enabled()
+        # режим міг змінитися правкою bot_switches.json чи файлом AUTO_OFF, а не командою: пробний період для зведення
+        track_mode()
     except Exception:
         logger.exception("Auto answer: auto mode bookkeeping failed")
     try:
@@ -1133,7 +1147,7 @@ def digest_item(since: datetime, until: datetime, weekly: bool = False,
     """Рядок автовідповідей для зведення 21:00 за правилами тиші (24.12.2026).
 
     Обіцяно Артему: після ввімкнення auto він щовечора бачить один такий рядок і судить, як бот справляється.
-    - auto, перші digest_daily_days днів з першого ввімкнення — щодня (kind "info", «Для сведения»);
+    - auto, перші digest_daily_days днів з ввімкнення (перше або нове після draft/off/AUTO_OFF, див. track_mode) — щодня (kind "info", «Для сведения»);
     - за добу прибрали хоч одну відповідь бота або спрацювала автопауза (сам повернувся в чернетки) —
       завжди, у «Требует тебя» (kind "need"), навіть якщо режим уже draft через ту саму автопаузу;
     - далі — раз на тиждень (weekly=True: той самий день, що й інші тижневі рядки) одним рядком за 7 днів;
@@ -1143,13 +1157,10 @@ def digest_item(since: datetime, until: datetime, weekly: bool = False,
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     paused = paused_between(since, until)
-    current = mode()
+    current = track_mode(now)
     if current != "auto" and not paused:
         return None
     started = auto_since()
-    if started is None and configured_mode() == "auto":
-        note_auto_enabled(now)
-        started = auto_since()
     try:
         rows, removed = _window_rows(since, until)
     except Exception:

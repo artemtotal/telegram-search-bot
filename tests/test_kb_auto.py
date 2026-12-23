@@ -553,7 +553,6 @@ class DigestLineTests(Base):
 
     def setUp(self):
         super().setUp()
-        kb_auto._auto_seen["done"] = False
         self.state_path = os.path.join(self.tmp.name, "answers_auto_state.json")
 
     def window(self):
@@ -574,14 +573,56 @@ class DigestLineTests(Base):
                 kb_auto.send_due(self.bot, datetime.now(timezone.utc) + timedelta(minutes=8))
         return self.rows()[-1]
 
-    def test_first_enable_date_is_remembered_once(self):
+    def test_enable_date_survives_restarts_and_repeated_auto(self):
         kb_auto.set_mode("auto")
         with open(self.state_path, encoding="utf-8") as fh:
             first = json.load(fh)["auto_since"]
-        kb_auto.set_mode("draft")
-        with mock.patch.object(kb_auto, "_now", return_value=datetime.now(timezone.utc) + timedelta(days=5)):
-            kb_auto.set_mode("auto")
+        later = datetime.now(timezone.utc) + timedelta(days=5)
+        with mock.patch.object(kb_auto, "_now", return_value=later):
+            kb_auto.set_mode("auto")            # повторне /answers auto без перерви
+            kb_auto.track_mode()                # tick після перезапуску бота
+            with mock.patch.object(kb_auto, "send_due", return_value=0):
+                kb_auto.tick_job(self.context)
         self.assertEqual(kb_auto._auto_state()["auto_since"], first)
+
+    def test_reenable_after_drafts_starts_a_new_period(self):
+        kb_auto.set_mode("auto")
+        first = kb_auto._auto_state()["auto_since"]
+        kb_auto.set_mode("draft")
+        later = datetime.now(timezone.utc) + timedelta(days=20)
+        with mock.patch.object(kb_auto, "_now", return_value=later):
+            kb_auto.set_mode("auto")
+        self.assertEqual(kb_auto._auto_state()["auto_since"], kb_auto._fmt(later))
+        self.assertNotEqual(kb_auto._auto_state()["auto_since"], first)
+        since, until = self.window()
+        item = kb_auto.digest_item(since + timedelta(days=20), until + timedelta(days=20), now=later)
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("день 1 из 14", item["text"])
+
+    def test_reenable_after_kill_switch_starts_a_new_period(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(30)
+        kb_auto.track_mode()
+        self.assertIsNone(kb_auto.digest_item(*self.window()))      # 30 днів: щоденного рядка вже немає
+        with open(self.kill, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        kb_auto.track_mode()                                         # tick бачить AUTO_OFF: діє як draft
+        self.assertEqual(kb_auto._auto_state()["seen_mode"], "draft")
+        os.remove(self.kill)                                         # /auto_on
+        with mock.patch.object(kb_auto, "send_due", return_value=0):
+            kb_auto.tick_job(self.context)
+        item = kb_auto.digest_item(*self.window())
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("день 1 из 14", item["text"])
+
+    def test_existing_date_without_seen_mode_is_kept(self):
+        # стан, записаний до 24.12 (без seen_mode), при auto не скидається
+        self.switch(answers_mode="auto")
+        self.started_days_ago(20)
+        before = kb_auto._auto_state()["auto_since"]
+        kb_auto.track_mode()
+        self.assertEqual(kb_auto._auto_state()["auto_since"], before)
+        self.assertEqual(kb_auto._auto_state()["seen_mode"], "auto")
 
     def test_auto_switched_on_by_file_is_remembered_by_the_tick(self):
         self.switch(answers_mode="auto")
