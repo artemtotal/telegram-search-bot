@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly restore check of personal bot copies, Sunday 05:15 Berlin
+
+[Timer]
+OnCalendar=Sun *-*-* 05:15:00 Europe/Berlin
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
