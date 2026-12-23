@@ -543,5 +543,144 @@ class ReviewTests(Base):
         self.assertEqual([s[0] for s in self.bot.sent], [42])
 
 
+class DigestLineTests(Base):
+    """24.12.2026: рядок автовідповідей у зведенні 21:00 за правилами тиші (kb_auto.digest_item).
+
+    Обіцяно Артему: перші 14 днів auto — щовечора; прибрали відповідь або автопауза — завжди («Требует тебя»);
+    далі — раз на тиждень одним рядком; у draft і off рядка немає."""
+
+    Q = "Посоветуйте хорошего гастроэнтеролога в Потсдаме?"
+
+    def setUp(self):
+        super().setUp()
+        kb_auto._auto_seen["done"] = False
+        self.state_path = os.path.join(self.tmp.name, "answers_auto_state.json")
+
+    def window(self):
+        until = datetime.utcnow() + timedelta(minutes=1)
+        return until - timedelta(days=1), until
+
+    def started_days_ago(self, days):
+        with open(self.state_path, "w", encoding="utf-8") as fh:
+            json.dump({"auto_since": kb_auto._fmt(datetime.now(timezone.utc) - timedelta(days=days))}, fh)
+
+    def post(self, msg_id=500, user_id=7):
+        with mock.patch.object(kb_search, "answer", return_value=(GOOD_BODY, [])), \
+                mock.patch.object(kb_auto, "auto_limit_reason", return_value=None), \
+                mock.patch.object(kb_auto, "send_pace", return_value=None):
+            kb_auto.process(message(self.Q, msg_id=msg_id, user_id=user_id), SimpleNamespace(id=user_id), self.Q,
+                            self.context)
+            with mock.patch.object(kb_auto, "due_time", lambda now, *a: now):
+                kb_auto.send_due(self.bot, datetime.now(timezone.utc) + timedelta(minutes=8))
+        return self.rows()[-1]
+
+    def test_first_enable_date_is_remembered_once(self):
+        kb_auto.set_mode("auto")
+        with open(self.state_path, encoding="utf-8") as fh:
+            first = json.load(fh)["auto_since"]
+        kb_auto.set_mode("draft")
+        with mock.patch.object(kb_auto, "_now", return_value=datetime.now(timezone.utc) + timedelta(days=5)):
+            kb_auto.set_mode("auto")
+        self.assertEqual(kb_auto._auto_state()["auto_since"], first)
+
+    def test_auto_switched_on_by_file_is_remembered_by_the_tick(self):
+        self.switch(answers_mode="auto")
+        with mock.patch.object(kb_auto, "send_due", return_value=0):
+            kb_auto.tick_job(self.context)
+        self.assertIsNotNone(kb_auto.auto_since())
+
+    def test_first_days_every_evening_with_numbers(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(2)
+        self.post()
+        item = kb_auto.digest_item(*self.window())
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("день 3 из 14", item["text"])
+        self.assertIn("ответил 1", item["text"])
+        self.assertIn("убрали 0", item["text"])
+        self.assertIn("/answers draft", item["text"])
+
+    def test_first_days_quiet_day_still_one_line(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(0)
+        item = kb_auto.digest_item(*self.window())
+        self.assertEqual(item["kind"], "info")
+        self.assertIn("день 1 из 14", item["text"])
+        self.assertIn("подходящих вопросов не было", item["text"])
+
+    def test_after_the_first_days_silent_except_the_weekly_day(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(15)
+        self.post()
+        self.assertIsNone(kb_auto.digest_item(*self.window(), weekly=False))
+        item = kb_auto.digest_item(*self.window(), weekly=True)
+        self.assertEqual(item["kind"], "week")
+        self.assertIn("за неделю", item["text"])
+        self.assertIn("ответил 1", item["text"])
+        self.assertEqual(len(item["text"].splitlines()), 1)
+
+    def test_number_of_daily_days_is_a_setting(self):
+        self.switch(answers_mode="auto", answers={"night_from": 0, "night_to": 0, "digest_daily_days": 3})
+        self.started_days_ago(4)
+        self.assertIsNone(kb_auto.digest_item(*self.window()))
+        self.started_days_ago(1)
+        self.assertIn("день 2 из 3", kb_auto.digest_item(*self.window())["text"])
+
+    def test_removed_answer_needs_you_even_after_the_first_days(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(30)
+        row = self.post()
+        kb_auto.remove_answer(self.bot, row["id"], 7, "removed")
+        item = kb_auto.digest_item(*self.window(), weekly=False)
+        self.assertEqual(item["kind"], "need")
+        self.assertIn("убрали 1", item["text"])
+        self.assertFalse(item["paused"])
+
+    def test_auto_pause_needs_you_although_the_mode_is_draft_now(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(30)
+        with mock.patch("user_jobs.admin_digest.queue"):
+            for i in range(3):
+                row = self.post(msg_id=700 + i, user_id=80 + i)
+                kb_auto.remove_answer(self.bot, row["id"], 80 + i, "removed")
+        self.assertEqual(kb_auto.configured_mode(), "draft")
+        item = kb_auto.digest_item(*self.window())
+        self.assertEqual(item["kind"], "need")
+        self.assertTrue(item["paused"])
+        self.assertIn("сами вернулись в черновики", item["text"])
+        self.assertIn("/answers auto", item["text"])
+        # пауза вчора — сьогодні в draft рядка вже немає
+        since, until = self.window()
+        self.assertIsNone(kb_auto.digest_item(since + timedelta(days=1), until + timedelta(days=1)))
+
+    def test_draft_and_off_have_no_line(self):
+        self.started_days_ago(0)
+        for value in ("draft", "off"):
+            self.switch(answers_mode=value)
+            self.assertIsNone(kb_auto.digest_item(*self.window(), weekly=True))
+
+    def test_kill_switch_means_draft_no_line(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(0)
+        with open(self.kill, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        self.assertIsNone(kb_auto.digest_item(*self.window()))
+
+    def test_database_failure_is_not_silence(self):
+        self.switch(answers_mode="auto")
+        self.started_days_ago(0)
+        with mock.patch.object(kb_auto, "_window_rows", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                kb_auto.digest_item(*self.window())
+
+    def test_old_summary_text_unchanged(self):
+        self.switch(answers_mode="auto")
+        self.post()
+        since, until = self.window()
+        text = kb_auto.summary_text(since, until)
+        self.assertTrue(text.startswith("🤖 <b>Автоответы в чате</b> (режим: auto): ответил 1"))
+        self.assertTrue(text.endswith("Вернуть черновики: /answers draft · выключить всё: /auto_off"))
+
+
 if __name__ == "__main__":
     unittest.main()

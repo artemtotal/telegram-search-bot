@@ -12,7 +12,9 @@ C:\\opt\\scheduled\\lichnoe-2312\\6-digest.md.
   туда и в журнал контейнера. Если «прошло само» у источника за 7 дней случилось в QUIET_SURGE_FACTOR раз
   чаще обычного (среднее за 4 недели до этого) и не меньше QUIET_SURGE_MIN — одна строка «участились»;
 - раз в неделю (QUIET_WEEKLY_DAY, воскресенье) блок «За неделю»: короткие счётчики для сведения;
-- строки «Требует тебя» и «Сломано» уходят ещё и в общий ящик (user_jobs/digest_inbox), если он включён.
+- строки «Требует тебя» и «Сломано» уходят ещё и в общий ящик (user_jobs/digest_inbox), если он включён;
+- строка автоответов (kb_auto.digest_item, 24.12.2026): первые 14 дней режима auto — каждый вечер
+  в блоке «Для сведения», убрали ответ бота или автопауза — «Требует тебя», дальше — раз в неделю.
 
 Ничего не шлёт само, кроме сводки в daily_job. Сигнатура admin_digest.queue не меняется.
 """
@@ -492,9 +494,11 @@ def render(need: List[dict], broken: List[dict], week: List[dict], until: dateti
     if days > 1:
         head += f" (за {days} дн.: предыдущая сводка не дошла)"
     out = [head]
-    for title, items in (("Требует тебя", need), ("Сломано", broken), ("За неделю", week)):
+    info = [i for i in week if i.get("kind") == "info"]
+    week = [i for i in week if i.get("kind") != "info"]
+    for title, items in (("Требует тебя", need), ("Сломано", broken), ("Для сведения", info), ("За неделю", week)):
         if items:
-            out += ["", f"<b>{title}: {len(items)}</b>" if title != "За неделю" else f"<b>{title}</b>"]
+            out += ["", f"<b>{title}: {len(items)}</b>" if title in ("Требует тебя", "Сломано") else f"<b>{title}</b>"]
             out += [i["text"] for i in items]
     text = "\n".join(out)
     if len(text) > MAX_CHARS:
@@ -549,7 +553,25 @@ def collect(bot, since: datetime, until: datetime, now: Optional[float] = None):
         surge = []
         broken.append(_failed_part("Участились"))
     broken += surge
-    week = weekly_part(until) if weekly_due(until) else []
+    weekly = weekly_due(until)
+    week = weekly_part(until) if weekly else []
+    try:
+        # 24.12.2026: строка автоответов (kb_auto.digest_item): первые 14 дней auto — каждый вечер «для сведения»,
+        # убрали ответ или автопауза — «Требует тебя», дальше — раз в неделю; в draft/off строки нет
+        from user_handlers import kb_auto  # noqa: PLC0415
+
+        answers = kb_auto.digest_item(since, until, weekly=weekly)
+    except Exception:
+        answers = None
+        broken.append(_failed_part("Автоответы"))
+    if answers:
+        if answers["kind"] == "need":
+            need.append(answers)
+            if answers.get("paused"):
+                # та же автопауза пришла и событием answers:rollback в копилку — вторая строка в «Сломано» не нужна
+                broken = [b for b in broken if b.get("key") != "answers:rollback"]
+        else:
+            week.append(answers)   # "week" — в блок «За неделю», "info" — отдельным блоком «Для сведения»
     return need, broken, week, upto, quiet, surge
 
 
@@ -601,7 +623,9 @@ def daily_job(context) -> None:
     now = _now()
     need, broken, week, upto, quiet, surge = collect(context.bot, since, until, now)
     items = need + broken + week
-    inbox_ok = digest_inbox.put(items, now) if digest_inbox.configured() else False
+    # общий ящик знает только need/broken/week: строку «для сведения» (автоответы, первые дни) кладём как week
+    boxed = [dict(i, kind="week") if i.get("kind") == "info" else i for i in items]
+    inbox_ok = digest_inbox.put(boxed, now) if digest_inbox.configured() else False
     send_old = digest_inbox.old_style_wanted(now) or not inbox_ok
     if items and send_old:
         text = render(need, broken, week, until, days)

@@ -481,5 +481,66 @@ class RenderTests(unittest.TestCase):
         self.assertIn('остальное в журнале', text)
 
 
+class AnswersLineTests(_Tmp):
+    """24.12.2026: строка автоответов (kb_auto.digest_item) при QUIET_RULES=1 попадает в сводку 21:00."""
+
+    INFO = {'key': 'answers', 'kind': 'info', 'text': '🤖 Автоответы в чате · день 2 из 14: ответил 1'}
+    NEED = {'key': 'answers', 'kind': 'need', 'text': '🟡 Автоответы сами вернулись в черновики', 'paused': True}
+
+    def collect(self, answers, broken=(), weekly=False):
+        from user_handlers import housing_monitor as hm
+        with mock.patch.object(eq, 'leave_part', return_value=([], [])), \
+                mock.patch.object(eq, 'errors_part', return_value=(list(broken), 0.0, [])), \
+                mock.patch('user_jobs.kleinanzeigen_block.summary_lines', return_value=[]), \
+                mock.patch.object(eq, 'weekly_due', return_value=weekly), \
+                mock.patch.object(eq, 'weekly_part', return_value=[]), \
+                mock.patch.object(hm, '_display_name', lambda c: 'x'), \
+                mock.patch('user_handlers.kb_auto.digest_item', **answers) as item:
+            out = eq.collect(mock.MagicMock(), datetime.utcnow() - timedelta(days=1), datetime.utcnow())
+        return out, item
+
+    def test_first_days_line_is_sent_under_its_own_heading(self):
+        (need, broken, week, *_), item = self.collect({'return_value': dict(self.INFO)})
+        self.assertEqual((need, broken), ([], []))
+        text = eq.render(need, broken, week, datetime.utcnow())
+        self.assertIn('Для сведения', text)
+        self.assertIn('день 2 из 14', text)
+        self.assertNotIn('За неделю', text)
+        self.assertFalse(item.call_args.kwargs['weekly'])
+
+    def test_weekly_day_is_passed_and_goes_to_the_week_block(self):
+        week_item = {'key': 'week:answers', 'kind': 'week', 'text': '🤖 Автоответы в чате за неделю: ответил 5'}
+        (need, broken, week, *_), item = self.collect({'return_value': week_item}, weekly=True)
+        self.assertTrue(item.call_args.kwargs['weekly'])
+        self.assertIn('<b>За неделю</b>\n🤖 Автоответы в чате за неделю', eq.render(need, broken, week, datetime.utcnow()))
+
+    def test_auto_pause_needs_you_once_not_twice(self):
+        rollback = {'key': 'answers:rollback', 'kind': 'broken', 'text': '🟡 Автоответы сами вернулись в черновики'}
+        (need, broken, *_), _ = self.collect({'return_value': dict(self.NEED)}, broken=[rollback])
+        self.assertEqual([n['key'] for n in need], ['answers'])
+        self.assertEqual(broken, [])
+
+    def test_no_line_in_draft_means_nothing_added(self):
+        (need, broken, week, *_), _ = self.collect({'return_value': None})
+        self.assertEqual((need, broken, week), ([], [], []))
+
+    def test_crash_is_a_broken_line(self):
+        (need, broken, *_), _ = self.collect({'side_effect': RuntimeError('kb.db')})
+        self.assertIn('Автоответы', broken[0]['text'])
+
+    def test_daily_job_sends_the_first_days_line_and_boxes_it_as_week(self):
+        from user_handlers import housing_monitor
+        bot = mock.MagicMock()
+        with mock.patch.object(housing_monitor, 'ADMIN_ID', 42), \
+                mock.patch.dict(os.environ, {'DIGEST_OUT_DIR': self.out}), \
+                mock.patch.object(eq, 'collect', return_value=([], [], [dict(self.INFO)], 0.0, [], [])):
+            eq.daily_job(SimpleNamespace(bot=bot, job_queue=mock.MagicMock()))
+        bot.send_message.assert_called_once()
+        self.assertIn('день 2 из 14', bot.send_message.call_args.kwargs['text'])
+        with open(os.path.join(self.out, 'items.jsonl'), encoding='utf-8') as fh:
+            boxed = [json.loads(line) for line in fh]
+        self.assertEqual([(b['key'], b['kind']) for b in boxed], [('answers', 'week')])
+
+
 if __name__ == '__main__':
     unittest.main()

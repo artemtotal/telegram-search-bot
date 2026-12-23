@@ -81,6 +81,7 @@ DEFAULTS = {
     "strict_topics": True,
     "mask_phones": True,
     "removals_limit": 3,     # стільки прибрань/скарг за 7 днів — і назад у чернетки
+    "digest_daily_days": 14,  # перші стільки днів режиму auto рядок у вечірньому зведенні щодня, далі раз на тиждень
 }
 
 _db_lock = threading.Lock()
@@ -145,6 +146,74 @@ def set_mode(value: str) -> None:
             json.dump(data, fh, ensure_ascii=False)
         os.replace(tmp, path)
         switches._cache["mtime"] = None
+    if value == "auto":
+        note_auto_enabled()
+
+
+# ── Пам'ять режиму для вечірнього зведення (24.12.2026) ────────────────────
+# Файл у томі налаштувань (поруч із bot_switches.json): {"auto_since": "<UTC>", "pauses": ["<UTC>", …]}.
+# auto_since — перше ввімкнення auto (не скидається при поверненні в чернетки й повторному ввімкненні);
+# pauses — коли бот сам повернувся в чернетки після прибрань (_after_removal).
+
+_state_lock = threading.Lock()
+_auto_seen = {"done": False}
+
+
+def _auto_state_path() -> str:
+    return os.getenv("KB_AUTO_STATE_PATH") or os.path.join(
+        os.path.dirname(switches.CONFIG_PATH) or ".", "answers_auto_state.json")
+
+
+def _auto_state() -> dict:
+    try:
+        with open(_auto_state_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_auto_state(data: dict) -> None:
+    path = _auto_state_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def note_auto_enabled(now: Optional[datetime] = None) -> None:
+    """Запам'ятати перше ввімкнення auto (лише якщо ще не записано)."""
+    try:
+        with _state_lock:
+            data = _auto_state()
+            if not data.get("auto_since"):
+                data["auto_since"] = _fmt(now or _now())
+                _save_auto_state(data)
+                logger.info("Auto answers: auto mode first enabled at %s", data["auto_since"])
+        _auto_seen["done"] = True
+    except Exception:
+        logger.exception("Auto answers: could not remember when auto was enabled")
+
+
+def auto_since() -> Optional[datetime]:
+    return _parse(_auto_state().get("auto_since"))
+
+
+def note_autopause(now: Optional[datetime] = None) -> None:
+    try:
+        with _state_lock:
+            data = _auto_state()
+            pauses = [p for p in data.get("pauses") or [] if isinstance(p, str)]
+            pauses.append(_fmt(now or _now()))
+            data["pauses"] = pauses[-20:]
+            _save_auto_state(data)
+    except Exception:
+        logger.exception("Auto answers: could not remember the auto pause")
+
+
+def paused_between(since: datetime, until: datetime) -> bool:
+    lo, hi = _fmt(since), _fmt(until)
+    return any(isinstance(p, str) and lo <= p < hi for p in _auto_state().get("pauses") or [])
 
 
 def free_period_days() -> int:
@@ -870,6 +939,12 @@ def _to_draft(bot, row) -> None:
 
 def tick_job(context: CallbackContext) -> None:
     try:
+        # режим auto міг увімкнутися правкою bot_switches.json, а не командою: дата першого ввімкнення для зведення
+        if not _auto_seen["done"] and configured_mode() == "auto":
+            note_auto_enabled()
+    except Exception:
+        logger.exception("Auto answer: auto mode bookkeeping failed")
+    try:
         send_due(context.bot)
     except Exception:
         logger.exception("Auto answer tick failed")
@@ -903,6 +978,7 @@ def _after_removal(bot) -> None:
         except Exception:
             logger.exception("Auto answer: could not switch back to drafts")
             return
+        note_autopause()
         try:
             from user_jobs import admin_digest
 
@@ -993,22 +1069,32 @@ def _mask(text: str, limit: int = 60) -> str:
     return out[:limit] + ("…" if len(out) > limit else "")
 
 
-def summary_text(since: datetime, until: datetime) -> str:
+def _window_rows(since: datetime, until: datetime):
+    with _db_lock:
+        store = _open()
+        try:
+            rows = store.execute(
+                "SELECT * FROM proactive WHERE created_at >= ? AND created_at < ? ORDER BY id",
+                (_fmt(since), _fmt(until))).fetchall()
+            removed = store.execute(
+                "SELECT COUNT(*) FROM proactive WHERE status IN ('removed', 'criticized') "
+                "AND decided_at >= ? AND decided_at < ?", (_fmt(since), _fmt(until))).fetchone()[0]
+        finally:
+            store.close()
+    return rows, removed
+
+
+def summary_text(since: datetime, until: datetime, label: str = "", examples: bool = True,
+                 hint: Optional[str] = None) -> str:
     try:
-        with _db_lock:
-            store = _open()
-            try:
-                rows = store.execute(
-                    "SELECT * FROM proactive WHERE created_at >= ? AND created_at < ? ORDER BY id",
-                    (_fmt(since), _fmt(until))).fetchall()
-                removed = store.execute(
-                    "SELECT COUNT(*) FROM proactive WHERE status IN ('removed', 'criticized') "
-                    "AND decided_at >= ? AND decided_at < ?", (_fmt(since), _fmt(until))).fetchone()[0]
-            finally:
-                store.close()
+        rows, removed = _window_rows(since, until)
     except Exception:
         logger.exception("Auto answer summary failed")
         return ""
+    return _summary_from(rows, removed, label, examples, hint)
+
+
+def _summary_from(rows, removed: int, label: str = "", examples: bool = True, hint: Optional[str] = None) -> str:
     if not rows and not removed:
         return ""
     sent = [r for r in rows if r["status"] in ("sent", "removed", "criticized") and r["mode"] == "auto"]
@@ -1022,7 +1108,7 @@ def summary_text(since: datetime, until: datetime) -> str:
     for r in silent:
         by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + 1
     reasons = ", ".join(f"{REASON_LABELS.get(k, k)} {v}" for k, v in sorted(by_reason.items(), key=lambda kv: -kv[1]))
-    head = f"🤖 <b>Автоответы в чате</b> (режим: {mode()}): "
+    head = f"🤖 <b>Автоответы в чате</b>{label} (режим: {mode()}): "
     parts = []
     if sent:
         parts.append(f"ответил {len(sent)}" + (f" (коротко {shorts})" if shorts else ""))
@@ -1033,12 +1119,70 @@ def summary_text(since: datetime, until: datetime) -> str:
     parts.append(f"промолчал {len(silent)}" + (f": {reasons}" if reasons else ""))
     parts.append(f"убрали {removed}")
     lines = [head + "; ".join(parts) + "."]
-    examples = [r for r in sent[:2]] + [r for r in silent[:3]]
-    for r in examples[:3]:
-        what = "ответил" if r in sent else "молчал: " + REASON_LABELS.get(r["reason"], r["reason"])
-        lines.append(f"• «{html.escape(_mask(r['question']))}» → {html.escape(what)}")
-    lines.append("Вернуть черновики: /answers draft · выключить всё: /auto_off")
+    if examples:
+        shown = [r for r in sent[:2]] + [r for r in silent[:3]]
+        for r in shown[:3]:
+            what = "ответил" if r in sent else "молчал: " + REASON_LABELS.get(r["reason"], r["reason"])
+            lines.append(f"• «{html.escape(_mask(r['question']))}» → {html.escape(what)}")
+    lines.append(hint if hint is not None else "Вернуть черновики: /answers draft · выключить всё: /auto_off")
     return "\n".join(lines)
+
+
+def digest_item(since: datetime, until: datetime, weekly: bool = False,
+                now: Optional[datetime] = None) -> Optional[dict]:
+    """Рядок автовідповідей для зведення 21:00 за правилами тиші (24.12.2026).
+
+    Обіцяно Артему: після ввімкнення auto він щовечора бачить один такий рядок і судить, як бот справляється.
+    - auto, перші digest_daily_days днів з першого ввімкнення — щодня (kind "info", «Для сведения»);
+    - за добу прибрали хоч одну відповідь бота або спрацювала автопауза (сам повернувся в чернетки) —
+      завжди, у «Требует тебя» (kind "need"), навіть якщо режим уже draft через ту саму автопаузу;
+    - далі — раз на тиждень (weekly=True: той самий день, що й інші тижневі рядки) одним рядком за 7 днів;
+    - draft і off без автопаузи — рядка немає. None — рядка немає.
+    Помилка бази не глушить «Требует тебя»: якщо була автопауза, рядок усе одно буде."""
+    now = now or _now()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    paused = paused_between(since, until)
+    current = mode()
+    if current != "auto" and not paused:
+        return None
+    started = auto_since()
+    if started is None and configured_mode() == "auto":
+        note_auto_enabled(now)
+        started = auto_since()
+    try:
+        rows, removed = _window_rows(since, until)
+    except Exception:
+        logger.exception("Auto answer digest line failed")
+        if not paused:
+            raise
+        rows, removed = [], 0
+    if paused or removed:
+        hint = ("Снова включить: /answers auto · оставить черновики: ничего не делать" if current != "auto"
+                else "Вернуть черновики: /answers draft · выключить всё: /auto_off")
+        text = _summary_from(rows, removed, hint=hint)
+        if paused:
+            pause = "🟡 Автоответы сами вернулись в черновики (убирали ответы бота)"
+            text = pause + ("\n" + text if text else "\n" + hint)
+        return {"key": "answers", "kind": "need", "text": text, "paused": paused}
+    days = setting("digest_daily_days")
+    if started is None or now - started < timedelta(days=max(0, days)):
+        day_no = 1 if started is None else (now - started).days + 1
+        label = f" · день {day_no} из {days}"
+        text = _summary_from(rows, removed, label=label) or (
+            f"🤖 <b>Автоответы в чате</b>{label} (режим: {current}): за сутки подходящих вопросов не было.")
+        return {"key": "answers", "kind": "info", "text": text}
+    if not weekly:
+        return None
+    try:
+        week_rows, week_removed = _window_rows(until - timedelta(days=7), until)
+    except Exception:
+        logger.exception("Auto answer weekly line failed")
+        raise
+    text = _summary_from(week_rows, week_removed, label=" за неделю", examples=False, hint="")
+    if not text:
+        text = f"🤖 <b>Автоответы в чате</b> за неделю (режим: {current}): подходящих вопросов не было."
+    return {"key": "week:answers", "kind": "week", "text": text.rstrip("\n")}
 
 
 # ── Команди власника ─────────────────────────────────────────────────────
