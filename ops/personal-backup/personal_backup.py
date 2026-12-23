@@ -13,7 +13,9 @@
   расшифровывается обратно в ту же копию (sha256) → заливка rsync на Box в BOX_DIR → сверка sha256 на Box.
   Срок хранения: 7 дневных + 4 недельных + 3 месячных (см. plan_keep), минимум MIN_KEEP последних не удаляется никогда.
   Старое удаляется только у той базы, чья свежая копия залита и проверена и не подозрительно мала.
-Перед каждой базой: свободно в WORK_DIR не меньше размера базы ×2, иначе база пропускается.
+Перед каждой базой: свободно в WORK_DIR не меньше размера базы ×2 + MIN_FREE_MB (запас для ботов), иначе база пропускается.
+Часы под подозрением (на Box копия «из будущего» или самая свежая старше CLOCK_GAP_DAYS): копии льются, старое не удаляется.
+Временные файлы убитого прошлого запуска убираются в начале следующего.
 
 Ошибки: Артёму мгновенно ничего. Строка в копилку вечерней сводки Потсдамбота 21:00 (config/admin_alerts.jsonl,
 тот же формат, что пишет user_jobs/admin_digest.queue и сторож potsdambot-guard).
@@ -45,7 +47,7 @@ import sys
 import tarfile
 import time
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 try:
@@ -73,13 +75,20 @@ DEFAULTS = {
     "CHECK_DROP": "0.05",            # проверка восстановления: строк в копии меньше боевой больше чем на 5 % — строка в сводку
     "STALE_DAYS": "2",               # проверка: последняя копия старше — строка в сводку
     "ZSTD_LEVEL": "10",
+    "MIN_FREE_MB": "2048",           # 23.12 (проверка): после временных файлов на диске VPS должно остаться не меньше:
+                                     # боты пишут свои базы на тот же диск (занят на 84 %)
+    "CLOCK_GAP_DAYS": "3",           # самая свежая копия на Box старше — часы ушли вперёд (или копии стояли): ничего не удаляем
+    "MAX_LINES": "3",                # ошибок за запуск больше — одна общая строка в сводку вместо 24 одинаковых
 }
-INTS = ("KEEP_DAILY", "KEEP_WEEKLY", "KEEP_MONTHLY", "MIN_KEEP", "STALE_DAYS", "ZSTD_LEVEL", "BOX_PORT", "BOX_BWLIMIT")
+INTS = ("KEEP_DAILY", "KEEP_WEEKLY", "KEEP_MONTHLY", "MIN_KEEP", "STALE_DAYS", "ZSTD_LEVEL", "BOX_PORT", "BOX_BWLIMIT",
+        "MIN_FREE_MB", "CLOCK_GAP_DAYS", "MAX_LINES")
 FLOATS = ("RATIO", "CHECK_DROP")
 KINDS = ("sqlite", "dir", "glob")
 NAME_RX = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 TABLE_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 COPY_TAIL = r"-(?P<d>\d{8})-(?P<t>\d{6})\.(?P<ext>db|tar)\.(?P<comp>zst|gz)\.gpg"
+# временные файлы этого сценария в WORK_DIR (остаются, если прошлый запуск убили: OOM, TimeoutStartSec, перезагрузка)
+LEFTOVER_RX = re.compile(r"(check-)?[a-z0-9][a-z0-9-]{0,40}(\.(db|tar)|-\d{8}-\d{6}\.(db|tar)\.(zst|gz)\.gpg)(-journal)?")
 
 # подменяется в проверках
 def free_bytes(path: str) -> int:
@@ -172,6 +181,8 @@ def parse_conf(path: str):
             raise ConfError(f"{k}={cfg[k]}: нужно число") from None
     if cfg["MIN_KEEP"] < 1 or cfg["KEEP_DAILY"] < cfg["MIN_KEEP"]:
         raise ConfError("MIN_KEEP ≥ 1 и KEEP_DAILY ≥ MIN_KEEP")
+    if cfg["MIN_FREE_MB"] < 0 or cfg["CLOCK_GAP_DAYS"] < 1 or cfg["MAX_LINES"] < 1:
+        raise ConfError("MIN_FREE_MB ≥ 0, CLOCK_GAP_DAYS ≥ 1, MAX_LINES ≥ 1")
     if not 0.1 <= cfg["RATIO"] <= 0.95:
         raise ConfError("RATIO от 0,1 до 0,95")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*", cfg["BOX_DIR"]) or ".." in cfg["BOX_DIR"].split("/"):
@@ -507,8 +518,12 @@ def mb(n: float) -> str:
 
 # ---------- сводка ----------
 class Report:
+    """Строки копятся за запуск и пишутся в копилку в конце (flush): до MAX_LINES — по одной на базу, больше — одна
+    общая строка (общая беда вроде полного диска или сломанного gpg не должна дать 24 строки в сводке)."""
+
     def __init__(self, cfg: dict, dry: bool):
         self.cfg, self.dry, self.n = cfg, dry, 0
+        self.buf: list[dict] = []
 
     def alert(self, source: str, title: str, detail: str) -> None:
         """Строка в копилку вечерней сводки 21:00 (не мгновенно)."""
@@ -516,15 +531,28 @@ class Report:
         print(f"СВОДКА [{source}] {title}: {detail}", flush=True)
         if self.dry:
             return
-        ev = {"ts": time.time(), "source": f"personal-backup:{source}", "kind": "error",
-              "title": title[:120], "detail": detail[:200]}
+        self.buf.append({"ts": time.time(), "source": f"personal-backup:{source}", "kind": "error",
+                         "title": title[:120], "detail": detail[:200]})
+
+    def flush(self) -> None:
+        evs, self.buf = self.buf, []
+        if not evs:
+            return
+        if len(evs) > self.cfg["MAX_LINES"]:
+            names = [e["source"].split(":", 1)[1] for e in evs]
+            evs = [{"ts": evs[-1]["ts"], "source": "personal-backup:many", "kind": "error",
+                    "title": f"Копии личных баз: ошибок {len(evs)} за запуск (подробно: journalctl -u personal-backup)"[:120],
+                    "detail": (f"{evs[0]['title']}: {evs[0]['detail']}; ещё: {', '.join(names[1:])}")[:200]}]
+        self._write(evs)
+
+    def _write(self, evs: list[dict]) -> None:
         path = self.cfg["ALERTS"]
         if not os.path.isdir(os.path.dirname(path)):   # том Потсдамбота пропал: не создаём фальшивый каталог
             print(f"копилка сводки недоступна: {path}", file=sys.stderr, flush=True)
             return
         try:
             with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+                fh.write("".join(json.dumps(ev, ensure_ascii=False) + "\n" for ev in evs))
         except OSError as ex:
             print(f"копилка сводки: {type(ex).__name__}", file=sys.stderr, flush=True)
 
@@ -549,8 +577,10 @@ def backup_one(e: Entry, cfg: dict, box: Box, listing: dict, now: datetime, rep:
     if not dry:
         work.mkdir(parents=True, exist_ok=True)
     free = free_bytes(str(work if work.exists() else work.parent))
-    if free < 2 * size:
-        return fail(f"мало места: свободно {mb(free)}, нужно {mb(2 * size)} (размер ×2); база пропущена, старые копии целы")
+    reserve = cfg["MIN_FREE_MB"] * 1048576
+    if free < 2 * size + reserve:
+        return fail(f"мало места: свободно {mb(free)}, нужно {mb(2 * size)} (размер ×2) + запас {mb(reserve)}; "
+                    "база пропущена, старые копии целы")
     if dry:
         keep = plan_keep(prev + [Copy(fname, now.replace(tzinfo=None), 0)], cfg)
         drop = [c.name for c in prev if c.name not in keep]
@@ -604,7 +634,45 @@ def backup_one(e: Entry, cfg: dict, box: Box, listing: dict, now: datetime, rep:
                 pass
 
 
+def clean_work(cfg: dict) -> int:
+    """Убрать временные файлы прошлого запуска, который убили посреди работы (иначе они копятся на диске VPS).
+    Трогает только файлы с именами этого сценария; вызывается под замком."""
+    work = cfg["WORK_DIR"]
+    n = 0
+    if not os.path.isdir(work):
+        return 0
+    for e in os.scandir(work):
+        if e.is_file(follow_symlinks=False) and LEFTOVER_RX.fullmatch(e.name):
+            try:
+                os.remove(e.path)
+                n += 1
+            except OSError:
+                pass
+    if n:
+        print(f"убрал {n} временных файлов прошлого запуска в {work}", flush=True)
+    return n
+
+
+def clock_problem(listing: dict, entries: list[Entry], now: datetime, cfg: dict):
+    """Причина не удалять старые копии в этот раз (часы сервера под подозрением) или None.
+    Срок хранения считается от даты в имени: ушли часы — «свежая» копия получит чужую дату и вытеснит хорошие."""
+    if not 2026 <= now.year <= 2100:
+        return f"дата на сервере {now:%d.%m.%Y} неправдоподобна"
+    stamps = [c.stamp for e in entries for c in parse_copies(e, listing)]
+    if not stamps:
+        return None                                   # первая ночь: удалять нечего
+    mx = max(stamps)
+    if mx > now + timedelta(hours=1):
+        return f"на Box есть копия от {mx:%d.%m.%Y %H:%M} — позже текущего времени {now:%d.%m.%Y %H:%M}: часы сервера отстают?"
+    if now - mx > timedelta(days=cfg["CLOCK_GAP_DAYS"]):
+        return (f"самая свежая копия на Box от {mx:%d.%m.%Y}, сейчас {now:%d.%m.%Y}: часы ушли вперёд или копии "
+                f"не шли больше {cfg['CLOCK_GAP_DAYS']} дн.")
+    return None
+
+
 def run_backup(cfg: dict, entries: list[Entry], box: Box, now: datetime, rep: Report, dry: bool) -> int:
+    if not dry:
+        clean_work(cfg)
     if not os.path.isfile(cfg["PASSPHRASE_FILE"]):
         rep.alert("all", "Ночная копия личных баз не сделана", f"нет файла-пароля {cfg['PASSPHRASE_FILE']}")
         return 1
@@ -617,12 +685,17 @@ def run_backup(cfg: dict, entries: list[Entry], box: Box, now: datetime, rep: Re
     if listing is None:
         rep.alert("all", "Ночная копия личных баз не сделана", "Storage Box не ответил; старые копии целы")
         return 1
+    clock = clock_problem(listing, entries, now, cfg)   # по списку ДО этой ночи
     ok = 0
     to_delete: list[str] = []
     for e in entries:
         good, drop = backup_one(e, cfg, box, listing, now, rep, dry)
         ok += good
         to_delete += drop
+    if to_delete and clock:
+        rep.alert("clock", "Копии личных баз: старые копии не удалял", f"{clock}; свежие копии залиты, "
+                  f"удаление {len(to_delete)} старых отложено до ночи с верными часами")
+        to_delete = []
     if to_delete and not dry:
         left = box.rm(to_delete)
         print(f"срок хранения: удалено {len(to_delete) - len(left)} старых копий" +
@@ -639,7 +712,7 @@ def run_backup(cfg: dict, entries: list[Entry], box: Box, now: datetime, rep: Re
 def restore_test(e: Entry, newest: Copy, cfg: dict, box: Box, rep: Report, dry: bool) -> None:
     work = Path(cfg["WORK_DIR"])
     live_size = source_size(e) if os.path.exists(e.src) else 0
-    need = newest.size + 2 * max(live_size, newest.size)
+    need = newest.size + 2 * max(live_size, newest.size) + cfg["MIN_FREE_MB"] * 1048576
     if not dry:
         work.mkdir(parents=True, exist_ok=True)
     free = free_bytes(str(work if work.exists() else work.parent))
@@ -690,6 +763,8 @@ def restore_test(e: Entry, newest: Copy, cfg: dict, box: Box, rep: Report, dry: 
 
 
 def run_check(cfg: dict, entries: list[Entry], box: Box, now: datetime, rep: Report, dry: bool) -> int:
+    if not dry:
+        clean_work(cfg)
     listing = box.list()
     if listing is None:
         rep.alert("all", "Проверка копий личных баз не прошла", "Storage Box не ответил")
@@ -744,9 +819,12 @@ def main(argv=None) -> int:
             return 0
         rep = Report(cfg, a.dry)
         now = now_berlin()
-        if a.check:
-            return run_check(cfg, entries, box, now, rep, a.dry)
-        return run_backup(cfg, entries, box, now, rep, a.dry)
+        try:
+            if a.check:
+                return run_check(cfg, entries, box, now, rep, a.dry)
+            return run_backup(cfg, entries, box, now, rep, a.dry)
+        finally:
+            rep.flush()
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@ class Base(unittest.TestCase):
         self.conf.write_text(
             "BOX=CHANGE_ME\n"
             f"PASSPHRASE_FILE={self.t}/pass\nWORK_DIR={self.t}/work\nALERTS={self.t}/alerts/admin_alerts.jsonl\n"
-            f"LOCK={self.t}/lock\nZSTD_LEVEL=3\n"
+            f"LOCK={self.t}/lock\nZSTD_LEVEL=3\nMIN_FREE_MB=1\n"
             f"finance | sqlite | {self.db} | check=transactions\n"
             f"files   | dir    | {files} | exclude=*.db,vendor,*.bak*\n", encoding="utf-8")
         self.boxdir = self.t / "box/avtoceh-vps/personal"
@@ -179,6 +179,31 @@ class TestRetention(Base):
         for foreign in ("notes.txt", "financex-20261101-041500.db.zst.gpg", "finance-20261101.db.zst.gpg"):
             self.assertIn(foreign, self.box())
 
+    def test_clock_behind_no_prune(self):
+        # на Box уже есть копия «из будущего» (часы сервера отстали): старое в эту ночь не удаляется
+        start = datetime(2026, 11, 24, 4, 15)
+        old = [self.fake("finance", start + timedelta(days=i)) for i in range(30)]     # 24.11 – 23.12
+        old.append(self.fake("finance", datetime(2026, 12, 30, 4, 15)))
+        self.assertEqual(self.run_pb(), 0)
+        for n in old:
+            self.assertIn(n, self.box())
+        a = self.alerts()
+        self.assertEqual([x["source"] for x in a], ["personal-backup:clock"])
+        self.assertIn("отстают", a[0]["detail"])
+
+    def test_clock_jumped_forward_no_prune_then_recovers(self):
+        start = datetime(2026, 11, 1, 4, 15)
+        old = [self.fake("finance", start + timedelta(days=i)) for i in range(30)]     # 01.11 – 30.11, сейчас 24.12
+        self.assertEqual(self.run_pb(), 0)
+        for n in old:
+            self.assertIn(n, self.box())
+        self.assertEqual([x["source"] for x in self.alerts()], ["personal-backup:clock"])
+        # следующая ночь: свежая копия есть (вчера) — срок хранения работает как обычно
+        self.assertEqual(self.run_pb(now="2026-12-25T04:15:00"), 0)
+        left = [n for n in self.box() if n.startswith("finance-")]
+        self.assertLess(len(left), len(old))
+        self.assertIn("finance-20261225-041500.db.zst.gpg", left)
+
     def test_suspiciously_small_copy_keeps_old(self):
         start = datetime(2026, 11, 1, 4, 15)
         old = [self.fake("finance", start + timedelta(days=i), size=200_000) for i in range(30)]
@@ -260,6 +285,37 @@ class TestFailures(Base):
             self.assertLessEqual(len(ev["title"]), 120)
             self.assertLessEqual(len(ev["detail"]), 200)
 
+    def test_disk_reserve_kept(self):
+        # 23.12 (проверка): места на «размер ×2» хватает, но после копии на диске VPS осталось бы меньше запаса — пропуск
+        old = self.seed()
+        self.conf.write_text(self.conf.read_text(encoding="utf-8") + "MIN_FREE_MB=2048\n", encoding="utf-8")
+        with mock.patch.object(pb, "free_bytes", lambda p: 1 << 30):     # 1 ГБ свободно: база в разы меньше
+            self.assertEqual(self.run_pb(), 1)
+        self.assertEqual(self.box(), sorted(old))
+        self.assertTrue(all("запас" in x["detail"] for x in self.alerts()))
+        self.assertEqual(len(self.alerts()), 2)
+
+    def test_many_failures_one_line(self):
+        body = self.conf.read_text(encoding="utf-8")
+        for i in range(4):
+            body += f"gone{i} | sqlite | {self.t}/nope{i}.db\n"
+        self.conf.write_text(body, encoding="utf-8")
+        self.assertEqual(self.run_pb(), 1)
+        a = self.alerts()
+        self.assertEqual(len(a), 1)                      # 4 ошибки — одна строка в сводке, не четыре
+        self.assertEqual(a[0]["source"], "personal-backup:many")
+        self.assertIn("ошибок 4", a[0]["title"])
+        self.assertIn("gone3", a[0]["detail"])
+        self.assertTrue(any(n.startswith("finance-") for n in self.box()))   # остальные базы скопированы
+
+    def test_leftovers_of_killed_run_removed(self):
+        work = self.t / "work"
+        work.mkdir()
+        for n in ("finance-20261223-041500.db.zst.gpg", "finance.db", "check-files-20261220-041500.tar.zst.gpg", "keep.txt"):
+            (work / n).write_bytes(b"x" * 10)
+        self.assertEqual(self.run_pb(), 0)
+        self.assertEqual(sorted(os.listdir(work)), ["keep.txt"])    # чужое не тронуто
+
     def test_no_alerts_dir_no_fake_volume(self):
         shutil.rmtree(self.t / "alerts")
         with mock.patch.object(pb, "free_bytes", lambda p: 10):
@@ -306,7 +362,8 @@ class TestConf(unittest.TestCase):
     def test_errors(self):
         for body in ("a | sqlite | /x\na | sqlite | /y\n", "A | sqlite | /x\n", "a | dir | /x | check=t\n",
                      "a | glob | /x\n", "a | sqlite | rel/x\n", "NOPE=1\n", "a | sqlite | /x | check=bad-name\n",
-                     "MIN_KEEP=0\n", "KEEP_DAILY=2\n", "BOX_DIR=../x\n", "a | zip | /x\n"):
+                     "MIN_KEEP=0\n", "KEEP_DAILY=2\n", "BOX_DIR=../x\n", "a | zip | /x\n", "MIN_FREE_MB=-1\n",
+                     "CLOCK_GAP_DAYS=0\n"):
             with self.assertRaises(pb.ConfError, msg=body):
                 self.parse(body)
 
