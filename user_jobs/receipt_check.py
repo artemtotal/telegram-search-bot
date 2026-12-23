@@ -38,8 +38,9 @@ logger = logging.getLogger(__name__)
 
 MODES = ("off", "shadow", "auto")
 
-# Модели шлюза: сначала Gemini (зрение), потом ChatGPT. Claude по подписке в шлюзе нельзя (правило владельца).
-DEFAULT_MODELS = ("gemini/gemini-3-flash-preview", "codex/gpt-5.6-luna-low")
+# Модели шлюза: сначала ChatGPT, потом Gemini (23.12: на подставных чеках ChatGPT 11 из 11, Gemini отвечал 429).
+# Claude по подписке в шлюзе нельзя (правило владельца).
+DEFAULT_MODELS = ("codex/gpt-5.6-luna-low", "gemini/gemini-3-flash-preview")
 DEFAULT_TZ = "Europe/Kyiv"            # чеки украинских банков показывают киевское время
 MAX_AGE_HOURS = 48
 FUTURE_SLACK = timedelta(minutes=10)  # часы телефона и сервера могут расходиться
@@ -84,7 +85,7 @@ def dhash256(data: bytes) -> str:
             img = img.convert("L")
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
             small = img.resize((17, 16), resample)
-            px = list(small.getdata())
+            px = list(small.tobytes())          # режим "L": байт на точку
     except Exception:
         return ""
     bits = 0
