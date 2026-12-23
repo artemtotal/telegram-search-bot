@@ -376,8 +376,8 @@ class ImmoscoutRegionTests(_DbTest):
         self.assertTrue(all(item["region"] == "berlin" for item in listings))
 
     def _rate_limit_reset(self):
-        immoscout_monitor._rate_limited_until = None
-        self.addCleanup(setattr, immoscout_monitor, "_rate_limited_until", None)
+        # 23.12.2026: паузи після 429 живуть у таблиці статусів (тестова база — своя на кожен тест).
+        immoscout_monitor._reset_backoff()
 
     def test_429_pauses_requests_without_an_admin_alert(self):
         """08.11.2026: 429 у повному обході Берліна слав тривогу «оновіть USER_AGENT» — це перевантаження, не блок."""
@@ -397,7 +397,7 @@ class ImmoscoutRegionTests(_DbTest):
 
         def page(number):
             if number == 2:
-                immoscout_monitor._back_off()
+                immoscout_monitor._back_off("berlin")
                 raise immoscout_monitor.RateLimited("429 Too Many Requests (page 2)")
             return {"numberOfPages": 5, "resultListItems": [{"type": "EXPOSE_RESULT", "item": {
                 "id": "b-new", "realEstateType": "apartmentrent", "attributes": [],

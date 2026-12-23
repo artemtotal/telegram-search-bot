@@ -59,6 +59,9 @@ from user_jobs import ohnemakler_monitor
 from user_jobs import coop_offers
 from user_jobs import housing_missed
 from user_jobs import housing_letter_store
+from user_jobs import housing_stale_watch
+from user_jobs import housing_stale_states
+from user_jobs import housing_tier
 
 
 from userbot import run_telethon
@@ -287,6 +290,13 @@ job.run_daily(housing_free_daily.daily_job, time=housing_free_daily.SEND_TIME)
 # no longer fit the filter they went out under) - a parsing bug shows up the
 # same day instead of weeks later in a survey.
 job.run_daily(housing_send_audit.daily_send_audit_job, time=housing_send_audit.AUDIT_TIME)
+# 23.12.2026: источник или регион без успешного обхода > суток (или новых почти нет) - строкой
+# в сводку 21:00 (сам сторож в 20:50, наблюдения раз в 30 мин); висящие «жду чек» и черновики - в «истекло».
+job.run_repeating(housing_stale_watch.sample_job, interval=housing_stale_watch.SAMPLE_INTERVAL_SECONDS, first=900)
+job.run_daily(housing_stale_watch.daily_job, time=housing_stale_watch.CHECK_TIME)
+job.run_daily(housing_stale_states.daily_job, time=housing_stale_states.RUN_TIME)
+# 23.12.2026: кто заблокировал бота - помнить и после перезапуска (housing_leave_event).
+housing_tier.enable_gone_persistence()
 
 
 dispatcher.add_handler(msg_ai.handler)

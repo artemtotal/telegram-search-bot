@@ -210,17 +210,27 @@ def weekly_digest_job(context, only: Optional[Set[int]] = None) -> Dict[str, int
     catalog = WeekCatalog(now - timedelta(days=DIGEST_DAYS))
     immowelt_filters = hm._all_immowelt_filters()
     targets = recipients(immowelt_filters) if only is None else set(only)
-    sent = failed = 0
+    sent = failed = gone = skipped_gone = 0
     for user_id in sorted(targets):
+        # 23.12.2026: 21.12 зведення впало на 28 людях, що заблокували бота (26) чи видалили
+        # акаунт (2), кожна з трасуванням. Таким не шлемо, доки самі не повернуться (housing_tier).
+        if housing_tier.is_gone(user_id):
+            skipped_gone += 1
+            continue
         filters = _user_filters(immowelt_filters, user_id)
         if not filters:
             continue
         try:
             send_digest(bot, user_id, catalog, filters, now)
             sent += 1
-        except Exception:
-            failed += 1
-            logger.warning("Could not send the weekly digest to %s", user_id, exc_info=True)
+        except Exception as exc:
+            if housing_tier.recipient_gone(exc):
+                gone += 1
+                housing_tier.note_gone(user_id)
+                logger.info("Weekly digest: %s is gone (%s), marked", user_id, str(exc)[:80])
+            else:
+                failed += 1
+                logger.warning("Could not send the weekly digest to %s", user_id, exc_info=True)
         time.sleep(SEND_PAUSE_SECONDS)
-    logger.info("Weekly housing digest: sent=%s failed=%s", sent, failed)
-    return {"sent": sent, "failed": failed}
+    logger.info("Weekly housing digest: sent=%s failed=%s gone=%s skipped_gone=%s", sent, failed, gone, skipped_gone)
+    return {"sent": sent, "failed": failed, "gone": gone, "skipped_gone": skipped_gone}

@@ -201,17 +201,77 @@ def recipient_gone(exc: BaseException) -> bool:
 # 01.12.2026: хто заблокував бота (чи видалив акаунт) - тому квартири не шлемо,
 # доки він сам не напише боту (або Telegram не пришле my_chat_member «member»).
 # Раніше кожен обхід знову пробував надіслати й сипав user_is_blocked (37 за 3 години).
-# Лише в пам'яті: після перезапуску людина "переучується" однією помилкою.
+# 23.12.2026: позначка більше не лише в пам'яті. Після кожного перезапуску бот знову
+# пробував слати всім, хто заблокував (ProPotsdam: 43 трасування за ранок 23.12), а
+# щотижневе зведення 21.12 упало на 28 таких людях. Тепер (лише в самому боті, див.
+# enable_gone_persistence у robot.py) список береться з housing_leave_event: остання подія
+# людини «blocked» (my_chat_member) чи «blocked_send» (помилка відправки) = не слати, доки
+# не прийде «unblocked» або вона сама не напише боту. «blocked_send» у вечірнє зведення не йде.
 _GONE_USERS: Set[int] = set()
+GONE_KINDS = ("blocked", "blocked_send")
+_gone_persist = False
+_gone_loaded = False
 
 
-def note_gone(user_id) -> None:
+def enable_gone_persistence() -> None:
+    """Викликає robot.py на старті. Тести й разові скрипти лишаються з позначкою в пам'яті."""
+    global _gone_persist
+    _gone_persist = True
+    _load_gone()
+
+
+def _load_gone() -> None:
+    global _gone_loaded
+    if _gone_loaded or not _gone_persist:
+        return
+    _gone_loaded = True
+    from database import HousingLeaveEvent
+
+    session = DBSession()
+    try:
+        rows = (session.query(HousingLeaveEvent.user_id, HousingLeaveEvent.kind)
+                .filter(HousingLeaveEvent.kind.in_(GONE_KINDS + ("unblocked",)))
+                .order_by(HousingLeaveEvent.created_at, HousingLeaveEvent.id).all())
+    except Exception:
+        logger.exception("Could not load who blocked the bot")
+        return
+    finally:
+        session.close()
+    last: Dict[int, str] = {}
+    for uid, kind in rows:
+        last[int(uid)] = kind
+    _GONE_USERS.update(uid for uid, kind in last.items() if uid > 0 and kind in GONE_KINDS)
+    logger.info("Blocked the bot (from housing_leave_event): %s", sum(1 for k in last.values() if k in GONE_KINDS))
+
+
+def _persist_gone(user_id: int, kind: str) -> None:
+    from database import HousingLeaveEvent
+
+    session = DBSession()
+    try:
+        session.add(HousingLeaveEvent(user_id=int(user_id), kind=kind, had_filters=False, created_at=utc_now()))
+        session.commit()
+    except Exception:
+        session.rollback()
+        logger.exception("Could not remember that %s blocked the bot", user_id)
+    finally:
+        session.close()
+
+
+def note_gone(user_id, persist: bool = True) -> None:
+    """`persist=False` — подію вже записав той, хто кличе (my_chat_member, приймач Immowelt)."""
     try:
         user_id = int(user_id)
     except (TypeError, ValueError):
         return
-    if user_id > 0:          # групи й канали не чіпаємо
-        _GONE_USERS.add(user_id)
+    if user_id <= 0:          # групи й канали не чіпаємо
+        return
+    _load_gone()
+    if user_id in _GONE_USERS:
+        return
+    _GONE_USERS.add(user_id)
+    if persist and _gone_persist:
+        _persist_gone(user_id, "blocked_send")
 
 
 def clear_gone(user_id) -> None:
@@ -221,7 +281,19 @@ def clear_gone(user_id) -> None:
         pass
 
 
+def returned(user_id) -> bool:
+    """Людина сама написала боту, а була позначена: зняти позначку й записати «unblocked»,
+    щоб після перезапуску її знову не вважали тою, що заблокувала. True — позначка була."""
+    if not is_gone(user_id):
+        return False
+    clear_gone(user_id)
+    if _gone_persist:
+        _persist_gone(int(user_id), "unblocked")
+    return True
+
+
 def is_gone(user_id) -> bool:
+    _load_gone()
     try:
         return int(user_id) in _GONE_USERS
     except (TypeError, ValueError):

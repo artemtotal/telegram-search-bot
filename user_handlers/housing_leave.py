@@ -55,7 +55,7 @@ def on_my_chat_member(update: Update, context: CallbackContext) -> None:
     elif old == "kicked" and new == "member":
         record(m.chat.id, "unblocked")
     if new == "kicked":
-        _tier().note_gone(m.chat.id)
+        _tier().note_gone(m.chat.id, persist=False)   # подію «blocked» щойно записано
     elif new == "member":
         _tier().clear_gone(m.chat.id)
 
@@ -69,8 +69,11 @@ def on_any_update(update: Update, context: CallbackContext) -> None:
     """01.12.2026: людина сама написала боту в особисті - їй знову можна слати квартири."""
     user = update.effective_user
     chat = update.effective_chat
+    if getattr(update, "my_chat_member", None) is not None:
+        return   # блок/розблок веде on_my_chat_member
     if user and chat and chat.type == "private":
-        _tier().clear_gone(user.id)
+        # 23.12.2026: позначка тепер у базі - повернення теж записуємо, інакше після перезапуску знову «заблокував».
+        _tier().returned(user.id)
 
 
 any_update_handler = TypeHandler(Update, on_any_update)

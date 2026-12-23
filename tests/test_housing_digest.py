@@ -90,7 +90,7 @@ class HousingDigestTests(unittest.TestCase):
 
         bot, result = self._run()
 
-        self.assertEqual(result, {'sent': 1, 'failed': 0})
+        self.assertEqual(result, {'sent': 1, 'failed': 0, 'gone': 0, 'skipped_gone': 0})
         kwargs = bot.send_photo.call_args.kwargs
         self.assertEqual(kwargs['chat_id'], 777)
         caption = kwargs['caption']

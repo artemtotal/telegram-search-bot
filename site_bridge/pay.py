@@ -221,7 +221,8 @@ def _last_payment(user_id):
     try:
         row = (
             session.query(HousingPayment)
-            .filter(HousingPayment.user_id == int(user_id), HousingPayment.status != "cancelled")
+            # 23.12.2026: «expired» - выбор без чека старше недели (housing_stale_states), на странице не показываем.
+            .filter(HousingPayment.user_id == int(user_id), HousingPayment.status.notin_(("cancelled", "expired")))
             .filter(HousingPayment.created_at >= hp.utc_now() - LAST_WINDOW)
             .order_by(HousingPayment.id.desc()).first()
         )

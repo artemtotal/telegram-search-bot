@@ -246,7 +246,7 @@ def _drop_gone_user(user_id: int) -> int:
 
     if not housing_tier.is_gone(user_id):
         housing_leave.record(user_id, "blocked")
-    housing_tier.note_gone(user_id)
+    housing_tier.note_gone(user_id, persist=False)
     session = DBSession()
     try:
         removed = session.query(HousingPendingDelivery).filter(HousingPendingDelivery.user_id == user_id).delete()

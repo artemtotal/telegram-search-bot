@@ -333,6 +333,22 @@ def upsert_listings(listings: Iterable[Dict], region: str = "potsdam", deactivat
         session.close()
 
 
+def deactivate_unseen(region: str, since: datetime) -> int:
+    """Кінець повного обходу частинами (23.12.2026): знятими стають квартири регіону,
+    яких від `since` (початок обходу) не було ні в нових сторінках, ні в повному обході."""
+    session = DBSession()
+    try:
+        count = session.query(ImmoscoutListing).filter(
+            ImmoscoutListing.region == region,
+            ImmoscoutListing.is_active.is_(True),
+            ImmoscoutListing.last_seen_at < since,
+        ).update({"is_active": False}, synchronize_session=False)
+        session.commit()
+        return int(count or 0)
+    finally:
+        session.close()
+
+
 def known_keys() -> Set[str]:
     """Усі оголошення, які вже бачили (щоб пошук регіону знав, де зупинитися)."""
     session = DBSession()
