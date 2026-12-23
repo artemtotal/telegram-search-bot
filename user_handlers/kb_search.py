@@ -349,6 +349,9 @@ def on_group_message(update: Update, context: CallbackContext) -> None:
     user = message.from_user
     if user is None or user.is_bot:
         return
+    # 23.12.2026 (перевірка): канал, анонімний адмін, пересилання, «via @bot» — не питання людини з чату.
+    if kb_auto.foreign_source(message):
+        return
     # 23.12.2026: «не те / застаріло / бот, прибери» у відповідь на автовідповідь — бот її прибирає.
     try:
         if kb_auto.maybe_criticism(message, user, context):

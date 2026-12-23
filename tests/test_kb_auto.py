@@ -411,7 +411,8 @@ class RemovalTests(Base):
     def test_three_removals_switch_back_to_drafts(self):
         with mock.patch("user_jobs.admin_digest.queue") as queue:
             for i in range(3):
-                with mock.patch.object(kb_auto, "auto_limit_reason", return_value=None):
+                with mock.patch.object(kb_auto, "auto_limit_reason", return_value=None), \
+                        mock.patch.object(kb_auto, "send_pace", return_value=None):
                     row = self.posted(msg_id=700 + i, user_id=80 + i)
                 kb_auto.remove_answer(self.bot, row["id"], 80 + i, "removed")
                 if i < 2:
@@ -451,6 +452,95 @@ class SummaryAndHandlerTests(Base):
         edited = Update.de_json({"update_id": 2, "edited_message": dict(base, edit_date=1766500100)}, None)
         self.assertTrue(kb_search.group_handler.check_update(new))
         self.assertFalse(kb_search.group_handler.check_update(edited))
+
+
+class ReviewTests(Base):
+    """Незалежна перевірка 23.12.2026: чужі джерела, гонка меж, ранкова черга, простій бота, збій моделі."""
+
+    Q = "Посоветуйте хорошего гастроэнтеролога в Потсдаме?"
+
+    def answer(self, body=GOOD_BODY, **kw):
+        return mock.patch.object(kb_search, "answer", return_value=(body, []), **kw)
+
+    def test_foreign_sources_are_never_answered(self):
+        self.switch(answers_mode="auto")
+        cases = {
+            "other bot": dict(from_user=SimpleNamespace(id=5, is_bot=True)),
+            "anonymous admin": dict(from_user=SimpleNamespace(id=1087968824, is_bot=True)),
+            "linked channel": dict(from_user=SimpleNamespace(id=777000, is_bot=False), is_automatic_forward=True),
+            "on behalf of a channel": dict(sender_chat=SimpleNamespace(id=-100555)),
+            "forwarded": dict(forward_date=datetime.now(timezone.utc)),
+            "via bot": dict(via_bot=SimpleNamespace(id=6)),
+        }
+        with self.answer() as model:
+            for i, (name, extra) in enumerate(cases.items()):
+                msg = message(self.Q, msg_id=600 + i, user_id=70 + i)
+                for key, value in extra.items():
+                    setattr(msg, key, value)
+                self.assertEqual(kb_auto.process(msg, msg.from_user, self.Q, self.context), (True, True), name)
+                with mock.patch.object(kb_auto, "process") as proc, \
+                        mock.patch.object(kb_search.masters_hint, "maybe_reply") as hint:
+                    kb_search.on_group_message(SimpleNamespace(effective_message=msg), self.context)
+                proc.assert_not_called()
+                hint.assert_not_called()
+            model.assert_not_called()
+        self.assertEqual(self.rows(), [])
+        self.assertIsNone(kb_auto.foreign_source(message(self.Q)))
+
+    def test_question_while_model_thinks_counts_against_chat_limit(self):
+        self.switch(answers_mode="auto")
+        q2 = "Подскажите, где можно поменять доллары в евро?"
+
+        def slow_model(*a, **kw):
+            # поки модель думає над першим питанням, у чаті з'являється друге (інша людина)
+            kb_auto.process(message(q2, msg_id=2, user_id=8), SimpleNamespace(id=8), q2, self.context)
+            return GOOD_BODY, []
+
+        with mock.patch.object(kb_search, "answer", side_effect=slow_model):
+            kb_auto.process(message(self.Q, msg_id=1), SimpleNamespace(id=7), self.Q, self.context)
+        got = {r["msg_id"]: r["reason"] or r["status"] for r in self.rows()}
+        self.assertEqual(got, {1: "scheduled", 2: "limit_chat"})
+
+    def test_morning_queue_is_spread_and_capped_per_hour(self):
+        self.switch(answers_mode="auto")
+        t0 = datetime.now(timezone.utc)
+        with mock.patch.object(kb_auto, "_now", return_value=t0), \
+                mock.patch.object(kb_auto, "auto_limit_reason", return_value=None), self.answer():
+            for i in range(4):
+                kb_auto.process(message(self.Q, msg_id=10 + i, user_id=20 + i), SimpleNamespace(id=20 + i), self.Q,
+                                self.context)
+        sent = []
+        for minutes in (8, 19, 30, 41):
+            with mock.patch.object(kb_auto, "_now", return_value=t0 + timedelta(minutes=minutes)):
+                sent.append(kb_auto.send_due(self.bot))
+        self.assertEqual(sent, [1, 1, 1, 0])                     # не разом: раз на 10 хв, не більше 3 на годину
+        self.assertEqual([r["status"] for r in self.rows()], ["sent", "sent", "sent", "silent"])
+        self.assertEqual(self.rows()[-1]["reason"], "limit_hour")
+
+    def test_bot_was_down_yesterdays_answer_is_dropped(self):
+        self.switch(answers_mode="auto")
+        with self.answer():
+            kb_auto.process(message(self.Q), SimpleNamespace(id=7), self.Q, self.context)
+        self.assertEqual(kb_auto.send_due(self.bot, datetime.now(timezone.utc) + timedelta(hours=9)), 0)
+        self.assertEqual(self.bot.sent, [])
+        self.assertEqual((self.rows()[0]["status"], self.rows()[0]["reason"]), ("silent", "late"))
+
+    def test_model_or_gateway_failure_stays_silent(self):
+        self.switch(answers_mode="auto")
+        with mock.patch.object(kb_search, "answer", side_effect=TimeoutError("gateway")):
+            kb_auto.process(message(self.Q, msg_id=1), SimpleNamespace(id=7), self.Q, self.context)
+        with self.answer(body="⏳ Пошук триває довше, ніж зазвичай. Спробуйте пізніше."):
+            kb_auto.process(message(self.Q, msg_id=2, user_id=8), SimpleNamespace(id=8), self.Q, self.context)
+        kb_auto.send_due(self.bot, datetime.now(timezone.utc) + timedelta(minutes=8))
+        self.assertEqual(self.bot.sent, [])
+        self.assertEqual([r["reason"] for r in self.rows()], ["no_kb", "thin"])
+
+    def test_after_deploy_without_switches_nothing_new_reaches_the_chat(self):
+        # bot_switches.json без answers_mode, KB_PROACTIVE=preview (як у бою): лише чернетка власнику
+        with mock.patch.dict(os.environ, {"KB_PROACTIVE": "preview"}), self.answer():
+            kb_auto.process(message(self.Q), SimpleNamespace(id=7), self.Q, self.context)
+            kb_auto.send_due(self.bot, datetime.now(timezone.utc) + timedelta(minutes=8))
+        self.assertEqual([s[0] for s in self.bot.sent], [42])
 
 
 if __name__ == "__main__":

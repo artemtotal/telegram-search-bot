@@ -9,7 +9,7 @@
   "autoans.removed": "Entfernt. Danke für den Hinweis!",
   "autoans.remove_denied": "Diese Antwort können nur die fragende Person oder die Admins entfernen.",
   "autoans.remove_gone": "Diese Antwort gibt es nicht mehr.",
-  "autoans.rules": "📌 So veröffentlichen Sie Anzeigen in unserem Chat:\n• Eigene Sachen, Verschenken und Suchen sind kostenlos, dieselbe Anzeige aber höchstens {period}.\n• Werbung für Dienstleistungen und Firmen ist kostenpflichtig und läuft über @AdvertisingPotsdam_bot, ab 5 € pro Beitrag.\n• Gemeinnützige und ehrenamtliche Anzeigen sind kostenlos.\nAlle Regeln: https://telegra.ph/Pravila-chatu-Potsdam-11-07",
+  "autoans.rules": "📌 So veröffentlichen Sie Anzeigen in unserem Chat:\n• Eigene Sachen, Verschenken und Suchen sind kostenlos, dieselbe Anzeige aber höchstens {period}.\n• Werbung für Dienstleistungen und Firmen ist kostenpflichtig und läuft über @AdvertisingPotsdam_bot (dort Preise und Pakete).\n• Gemeinnützige und ehrenamtliche Anzeigen sind kostenlos.\nAlle Regeln: https://telegra.ph/Pravila-chatu-Potsdam-11-07",
   "autoans.period.7": "einmal pro Woche",
   "autoans.period.14": "einmal in zwei Wochen",
   "autoans.period.n": "einmal in {n} Tagen"

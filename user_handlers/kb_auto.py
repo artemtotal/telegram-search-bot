@@ -252,6 +252,28 @@ _CRITIC_RE = re.compile(
 _WORD_RE = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
 
 
+# Службові відправники Telegram: «Telegram» (автопересилання з каналу), анонімний адмін, «від імені каналу».
+SERVICE_USER_IDS = {777000, 1087968824, 136817688}
+
+
+def foreign_source(message) -> Optional[str]:
+    """Не людина з чату пише своє питання: бот, канал, анонімний адмін, пересилання, «via @bot».
+
+    23.12.2026 (перевірка): на такі повідомлення не відповідаємо ні довідником, ні підказкою каталогу.
+    Пересланий чужий текст — не питання автора (і питання з іншого чату бот вже не «наздожене»)."""
+    user = getattr(message, "from_user", None)
+    if user is None or getattr(user, "is_bot", False) or getattr(user, "id", 0) in SERVICE_USER_IDS:
+        return "bot"
+    if getattr(message, "sender_chat", None) is not None or getattr(message, "is_automatic_forward", False):
+        return "channel"
+    if any(getattr(message, name, None) for name in
+           ("forward_date", "forward_from", "forward_from_chat", "forward_sender_name", "forward_origin")):
+        return "forward"
+    if getattr(message, "via_bot", None) is not None:
+        return "via_bot"
+    return None
+
+
 def pre_reason(text: str) -> Optional[str]:
     """Причина мовчати ще до довідника й моделі; "rules" — відповісти текстом правил; None — йдемо далі."""
     text = (text or "").strip()
@@ -486,7 +508,9 @@ def due_time(now: datetime, delay_min: int, night_from: int, night_to: int, morn
 
 
 def _counted_auto() -> str:
-    return "status IN ('scheduled', 'sent', 'removed', 'criticized')"
+    # 23.12.2026 (перевірка): 'working' теж рахується — інакше два питання, що прийшли, поки модель думає
+    # (5–60 с), обидва проходять межі «чат раз на 10 хв» і «одна людина раз на добу».
+    return "status IN ('working', 'scheduled', 'sent', 'removed', 'criticized')"
 
 
 def auto_limit_reason(store, chat_id: int, user_id: Optional[int], question: str, now: datetime) -> Optional[str]:
@@ -570,6 +594,8 @@ def process(message, user, text: str, context: CallbackContext) -> Tuple[bool, b
     current = mode()
     if current == "off":
         return False, False
+    if foreign_source(message):
+        return True, True
     chat_id, msg_id = message.chat_id, message.message_id
     pre = pre_reason(text)
     is_question = kb_search.looks_like_question(text)
@@ -593,6 +619,8 @@ def process(message, user, text: str, context: CallbackContext) -> Tuple[bool, b
     if current == "auto" and level == "C" and setting("strict_topics"):
         _record(chat_id, msg_id, user.id, text, "silent", "topic_unsure", current, level, asked)
         return True, False
+    # Перевірка меж і запис 'working' — під одним замком: обробник run_async, повідомлення йдуть паралельно.
+    row_id = None
     with _db_lock:
         store = _open()
         try:
@@ -600,12 +628,18 @@ def process(message, user, text: str, context: CallbackContext) -> Tuple[bool, b
                 limit = auto_limit_reason(store, chat_id, user.id, text, now)
             else:
                 limit = None if kb_search._limits_ok(store, chat_id, user.id) else "limit_draft"
+            if not limit:
+                row_id = int(store.execute(
+                    "INSERT INTO proactive(chat_id, msg_id, user_id, question, status, reason, mode, level, asked_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (chat_id, msg_id, user.id, (text or "")[:1000], "working", "", current, level,
+                     _fmt(asked) if asked else None)).lastrowid)
+                store.commit()
         finally:
             store.close()
     if limit:
         _record(chat_id, msg_id, user.id, text, "silent", limit, current, level, asked)
         return True, pre == "rules"
-    row_id = _record(chat_id, msg_id, user.id, text, "working", "", current, level, asked)
     link = getattr(message, "link", "") or ""
     if pre == "rules":
         body, sources = rules_text(), []
@@ -717,6 +751,36 @@ def _short_version(row) -> str:
     return header + "\n\n" + trim_body(body, setting("short_points"), setting("body_max")) + tail + footer
 
 
+LATE_MIN = 30     # відповідь, що чекала, але час минув більш ніж на стільки хвилин (бот лежав), не йде
+
+
+def send_pace(chat_id: int, now: datetime):
+    """None — можна слати; datetime — відкласти до цього часу (чат раз на chat_gap_min); рядок — причина мовчати."""
+    with _db_lock:
+        store = _open()
+        try:
+            last = store.execute(
+                "SELECT MAX(posted_at) FROM proactive WHERE chat_id = ? AND posted_at IS NOT NULL AND mode = 'auto'",
+                (chat_id,)).fetchone()[0]
+            hour = store.execute(
+                "SELECT COUNT(*) FROM proactive WHERE posted_at >= ? AND mode = 'auto'",
+                (_fmt(now - timedelta(hours=1)),)).fetchone()[0]
+            day = store.execute(
+                "SELECT COUNT(*) FROM proactive WHERE posted_at >= ? AND mode = 'auto'",
+                (_fmt(now - timedelta(days=1)),)).fetchone()[0]
+        finally:
+            store.close()
+    if day >= setting("per_day"):
+        return "limit_day"
+    if hour >= setting("per_hour"):
+        return "limit_hour"
+    last_at = _parse(last)
+    gap = timedelta(minutes=setting("chat_gap_min"))
+    if last_at is not None and now - last_at < gap:
+        return last_at + gap
+    return None
+
+
 def send_due(bot, now: Optional[datetime] = None) -> int:
     """Відправляє відповіді, чий час настав. Повертає, скільки пішло в чат."""
     now = now or _now()
@@ -740,10 +804,23 @@ def send_due(bot, now: Optional[datetime] = None) -> int:
             else:
                 _update(row["id"], status="silent", reason="mode_off")
             continue
+        # 23.12.2026 (перевірка): бот лежав (перезапуск, збій) і час давно минув — не наздоганяємо вчорашнє.
+        due = _parse(row["due_at"])
+        if due is not None and now - due > timedelta(minutes=LATE_MIN):
+            _update(row["id"], status="silent", reason="late")
+            continue
         # ніч могла настати, поки чекали: переносимо на ранок
         later = due_time(now, 0, setting("night_from"), setting("night_to"), setting("morning"))
         if later > now + timedelta(minutes=1):
             _update(row["id"], due_at=_fmt(later))
+            continue
+        # 23.12.2026 (перевірка): кілька відповідей, що чекали ранку, не сиплемо в чат разом — межі за фактом відправки.
+        pace = send_pace(row["chat_id"], now)
+        if isinstance(pace, datetime):
+            _update(row["id"], due_at=_fmt(pace))
+            continue
+        if pace:
+            _update(row["id"], status="silent", reason=pace)
             continue
         reason, short = people_check(row["chat_id"], row["msg_id"], row["user_id"])
         if reason:
@@ -904,6 +981,7 @@ REASON_LABELS = {
     "no_kb": "нет в справочнике", "self_link": "советовал само объявление", "thin": "мало пунктов",
     "stale": "только старое", "people_answered": "люди уже ответили", "asker_done": "автор уже нашёл",
     "question_deleted": "вопрос удалили", "mode_off": "режим выключен", "old": "старое/изменённое сообщение",
+    "late": "опоздал (бот не работал)",
 }
 
 
