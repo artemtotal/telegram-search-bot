@@ -10,3 +10,8 @@ __pycache__/
 config/*.db
 config/*.db-shm
 config/*.db-wal
+
+# 23.12.2026: config/ на сервере (bot.db, housing_web_secret, admin_alerts) и *.bak-* не в git: репозиторий публичный
+config/
+*.bak-*
+.env.*
