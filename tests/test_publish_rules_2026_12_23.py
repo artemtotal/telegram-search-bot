@@ -163,6 +163,58 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("secret-token-value", out)
         self.assertTrue(pr.same(self.live["content"], original))
 
+    def _like_telegraph(self):
+        """Підставний editPage, який, як справжній Telegraph, сам дописує id до заголовків і target до посилань."""
+        def dress(node):
+            if isinstance(node, str):
+                return node
+            out = copy.deepcopy(node)
+            if out["tag"] in ("h3", "h4"):
+                out["attrs"] = {"id": "".join(out["children"]).replace(" ", "-")}
+            if out["tag"] == "a":
+                out["attrs"] = dict(out.get("attrs") or {}, target="_blank")
+            if out.get("children"):
+                out["children"] = [dress(c) for c in out["children"]]
+            return out
+
+        def fake_api(method, **params):
+            self.calls.append((method, params))
+            self.live["content"] = [dress(n) for n in params["content"]]
+            return {"path": params["path"]}
+        return fake_api
+
+    def test_restore_returns_page_byte_for_byte(self):
+        original = json.dumps(self.live, ensure_ascii=False, sort_keys=True)
+        with mock.patch.object(pr, "api", self._like_telegraph()):
+            self.assertEqual(self.run_main("--apply", "--token-file", self.token)[0], 0)
+            backup = [f for f in os.listdir(self.tmp.name) if f.startswith("rules_page.bak-")][0]
+            with open(os.path.join(self.tmp.name, backup), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["content"], json.loads(original)["content"])  # копія дослівна
+            self.assertNotEqual(json.dumps(self.live, ensure_ascii=False, sort_keys=True), original)
+            self.assertEqual(self.run_main("--restore", os.path.join(self.tmp.name, backup),
+                                           "--token-file", self.token)[0], 0)
+        self.assertEqual(json.dumps(self.live, ensure_ascii=False, sort_keys=True), original)
+        self.assertEqual(self.calls[-1][1]["title"], "Правила чату «Потсдам»")
+        self.assertEqual(self.calls[-1][1]["author_name"], "Чат «Потсдам»")
+
+    def test_restore_accepts_saved_getpage_answer(self):
+        """Запасна копія з ПК (rules-old.json) — відповідь getPage цілком: {"ok": true, "result": {...}}."""
+        original = json.dumps(self.live["content"], ensure_ascii=False, sort_keys=True)
+        wrapped = os.path.join(self.tmp.name, "rules-old.json")
+        with open(wrapped, "w", encoding="utf-8") as fh:
+            json.dump({"ok": True, "result": copy.deepcopy(self.live)}, fh, ensure_ascii=False)
+        with mock.patch.object(pr, "api", self._like_telegraph()):
+            self.run_main("--apply", "--token-file", self.token)
+            code, out = self.run_main("--restore", wrapped, "--token-file", self.token)
+        self.assertEqual(code, 0)
+        self.assertNotIn("secret-token-value", out)
+        self.assertEqual(json.dumps(self.live["content"], ensure_ascii=False, sort_keys=True), original)
+
+    def test_useful_line_says_paid_ads_only(self):
+        """Безкоштовна реклама благодійників (1.4) іде без бота, тож «лише через бота» — про платну."""
+        new, _ = pr.patch(page()["content"])
+        self.assertIn("• 📢 Платна реклама в чаті — лише через @AdvertisingPotsdam_bot (див. п. 1).", pr.render(new))
+
     def test_apply_on_changed_page_sends_nothing(self):
         self.live["content"][4]["children"][1] = li("1.2 Хтось уже поміняв ціни.")
         code, _ = self.run_main("--apply", "--token-file", self.token)
