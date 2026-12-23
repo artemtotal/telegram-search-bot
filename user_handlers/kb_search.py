@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackContext, CallbackQueryHandler, Filters, MessageHandler
 
-from user_handlers import kb_auto, masters_hint, search_speed
+from user_handlers import kb_auto, kb_exclude, masters_hint, search_speed
 
 from user_jobs import kb_common as kb
 
@@ -230,6 +230,15 @@ def answer(query: str, proactive: bool = False,
     """(answer text, source dicts with link/date) — ("", []) if nothing usable."""
     timings = search_speed.get_timings(timings)
     cards, raw = retrieve(query, timings, exclude_msg_id)
+    if proactive:
+        # 23.12.2026: автовідповідь не радить фірму власника чату й майстрів, що прибрали себе з каталогу
+        # (kb_exclude: bot_switches.json "answers.exclude" + catalog_hidden рекламного бота).
+        rules = kb_exclude.current()
+        if not rules.empty():
+            before = len(cards) + len(raw)
+            cards, raw = kb_exclude.filter_cards(cards, rules), kb_exclude.filter_raw(raw, rules)
+            if len(cards) + len(raw) != before:
+                logger.info("KB answer: %d excluded cards/messages left out", before - len(cards) - len(raw))
     if not cards and not raw:
         return "", []
     prompt = ANSWER_PROMPT.format(

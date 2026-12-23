@@ -27,6 +27,8 @@ level, mode, due_at, posted_at, decided_at, bot_msg_id) і потрапляє у
   no_kb          довіднику нічого сказати («у довіднику немає…», SKIP де завгодно) (3 відміни);
   self_link      відповідь «радить» саме це повідомлення (оголошення саме себе) (3 з 5 відмін);
   thin / stale   менше 2 конкретних пунктів / жодного пункту з 2024 року чи новішого;
+  excluded       після вирізання пунктів із винятками (фірма власника, майстер прибрав картку; kb_exclude) їх
+                 лишилося менше min_points;
   people_answered  поки бот чекав, люди вже відповіли з контактом; asker_done — автор написав «вже знайшла»;
   question_deleted питання видалили, поки бот чекав; mode_off — режим вимкнули, поки бот чекав.
 """
@@ -323,6 +325,19 @@ def post_reason(body: str, msg_id: int, min_points: int = 2, fresh_year: int = 2
     if not any(y >= fresh_year for y in years):
         return "stale"
     return None
+
+
+def cut_excluded(body: str) -> Tuple[str, int]:
+    """23.12.2026: модель усе ж назвала виключений контакт (фірма власника, майстер прибрав картку) — пункт геть.
+
+    (текст, скільки вирізано); список винятків порожній або збій — текст той самий."""
+    try:
+        from user_handlers import kb_exclude
+
+        return kb_exclude.cut_body(body, kb_exclude.current())
+    except Exception:
+        logger.exception("Auto answer: exclusion check failed")
+        return body, 0
 
 
 def _split_points(body: str) -> List[Tuple[List[str], str]]:
@@ -650,7 +665,11 @@ def process(message, user, text: str, context: CallbackContext) -> Tuple[bool, b
         except Exception:
             logger.exception("Auto answer: model failed")
             body, sources = "", []
-        reason = post_reason(body, msg_id, setting("min_points"), setting("fresh_year"))
+        body, cut = cut_excluded(body)
+        if cut and _points(body) < setting("min_points"):
+            reason = "excluded"
+        else:
+            reason = post_reason(body, msg_id, setting("min_points"), setting("fresh_year"))
     if reason:
         _update(row_id, status="silent", reason=reason, answer=(body or "")[:4000])
         logger.info("Auto answer: silent (%s) for message %s", reason, msg_id)
@@ -981,7 +1000,7 @@ REASON_LABELS = {
     "no_kb": "нет в справочнике", "self_link": "советовал само объявление", "thin": "мало пунктов",
     "stale": "только старое", "people_answered": "люди уже ответили", "asker_done": "автор уже нашёл",
     "question_deleted": "вопрос удалили", "mode_off": "режим выключен", "old": "старое/изменённое сообщение",
-    "late": "опоздал (бот не работал)",
+    "late": "опоздал (бот не работал)", "excluded": "остались только исключённые контакты",
 }
 
 
