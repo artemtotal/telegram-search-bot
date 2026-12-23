@@ -1287,6 +1287,12 @@ def filter_summary_text(bot, since: datetime, until: datetime) -> Optional[str]:
 def daily_filter_summary_job(context: CallbackContext) -> None:
     if not ADMIN_ID:
         return
+    from user_jobs import evening_quiet
+
+    if evening_quiet.enabled():
+        # 23.12.2026: правила тишины — только «Требует тебя» и «Сломано», остальное в журнал (QUIET_RULES=0 — как ниже)
+        evening_quiet.daily_job(context)
+        return
     until = datetime.utcnow()
     since = until - timedelta(days=1)
     days = 1
@@ -3166,6 +3172,17 @@ def _survey_write_keyboard(lang: str, negative: bool = False) -> Optional[Inline
     return housing_pay_survey.extend_keyboard(keyboard, lang) if negative else keyboard
 
 
+def _survey_quiet(source: str, code: str, negative: bool) -> bool:
+    """23.12.2026: ответ на опрос — для сведения: не сразу, а строкой «за неделю» (QUIET_RULES=0 — сразу, как было)."""
+    try:
+        from user_jobs import evening_quiet
+
+        return evening_quiet.info_instead_of_message(source, f"Опрос: {code}", code=code, negative=bool(negative))
+    except Exception:
+        logger.exception("Could not note the survey answer quietly")
+        return False
+
+
 def _answer_survey_hard(update: Update, context: CallbackContext, detail: str) -> None:
     query = update.callback_query
     user = update.effective_user
@@ -3180,7 +3197,7 @@ def _answer_survey_hard(update: Update, context: CallbackContext, detail: str) -
     query.answer()
     text_key = "housing.survey.hard.thanks_other" if detail == "other" else "housing.survey.thanks"
     query.edit_message_text(i18n.t(text_key, lang), reply_markup=_survey_write_keyboard(lang, negative=True))
-    if ADMIN_ID:
+    if ADMIN_ID and not _survey_quiet("survey_detail", detail, True):
         try:
             context.bot.send_message(
                 chat_id=ADMIN_ID,
@@ -3225,7 +3242,7 @@ def _answer_survey(update: Update, context: CallbackContext, code: str) -> None:
             i18n.t("housing.survey.thanks", lang),
             reply_markup=_survey_write_keyboard(lang, negative=housing_pay_survey.is_negative(code)),
         )
-    if ADMIN_ID:
+    if ADMIN_ID and not _survey_quiet("survey", code, code in ("price", "mismatch") or housing_pay_survey.is_negative(code)):
         tier = "💎 платний" if housing_tier.is_premium(user.id) else "🆓 безкоштовний"
         try:
             context.bot.send_message(

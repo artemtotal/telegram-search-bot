@@ -170,6 +170,7 @@ class HandlerTest(ShadowBase):
             ad_shadow.on_group_message(SimpleNamespace(effective_message=None), self.context)
 
 
+@mock.patch.dict("os.environ", {"QUIET_RULES": "0"})   # 23.12.2026: тут перевіряється стара поведінка; правила тиші — test_evening_quiet.py
 class SummaryTest(ShadowBase):
     def test_empty_when_nothing(self):
         now = datetime.utcnow()

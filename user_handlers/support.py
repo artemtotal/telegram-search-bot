@@ -232,7 +232,7 @@ def booked(query, bot, service_title: str, menu_callback: str) -> None:
         )
     except Exception:
         logger.exception("Could not congratulate %s on booking", user.id)
-    if housing_payment.ADMIN_ID and int(user.id) != housing_payment.ADMIN_ID:
+    if housing_payment.ADMIN_ID and int(user.id) != housing_payment.ADMIN_ID and not _booking_quiet(service_title):
         try:
             bot.send_message(
                 chat_id=housing_payment.ADMIN_ID,
@@ -242,6 +242,17 @@ def booked(query, bot, service_title: str, menu_callback: str) -> None:
             )
         except Exception:
             logger.exception("Could not tell the admin that %s booked", user.id)
+
+
+def _booking_quiet(service_title: str) -> bool:
+    """23.12.2026: «записався через бота» — для сведения: не сразу, а строкой «за неделю» (QUIET_RULES=0 — сразу)."""
+    try:
+        from user_jobs import evening_quiet
+
+        return evening_quiet.info_instead_of_message("booking", f"Запись через бота: {service_title}")
+    except Exception:
+        logger.exception("Could not note the booking quietly")
+        return False
 
 
 command_handler = CommandHandler("support", show_amounts, Filters.chat_type.private)

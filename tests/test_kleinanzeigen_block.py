@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -14,6 +16,13 @@ def resp(code):
 
 class KleinanzeigenBlockTests(unittest.TestCase):
     def setUp(self):
+        # 23.12.2026: події відмов пишуться у файл — у тестах тимчасовий, а не config/ репозиторію
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {'KLEINANZEIGEN_EVENTS_PATH': os.path.join(tmp.name, 'ka.jsonl'),
+                                           'QUIET_LOG_PATH': os.path.join(tmp.name, 'quiet.jsonl')})
+        env.start()
+        self.addCleanup(env.stop)
         kb.reset()
         self.addCleanup(kb.reset)
         sleep = mock.patch('user_jobs.kleinanzeigen_block.time.sleep')
@@ -84,6 +93,10 @@ class KleinanzeigenBlockTests(unittest.TestCase):
         self.assertFalse(kb.failing_too_long(now + timedelta(hours=4)))
 
     def test_the_evening_summary_counts_blocks_and_proxy_results(self):
+        # Старий рядок лишився для QUIET_RULES=0; правила тиші — tests/test_kleinanzeigen_quiet.py
+        quiet_off = mock.patch.dict(os.environ, {'QUIET_RULES': '0'})
+        quiet_off.start()
+        self.addCleanup(quiet_off.stop)
         kb.begin_run()
         with mock.patch.object(kb, 'PROXY', 'socks5h://x:1080'), \
              mock.patch('requests.get', side_effect=[resp(403), resp(403), resp(200)]):
