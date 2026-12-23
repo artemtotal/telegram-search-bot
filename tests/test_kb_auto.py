@@ -376,7 +376,7 @@ class FlowTests(Base):
         with mock.patch.object(kb_auto, "due_time", lambda now, *a: now):
             kb_auto.send_due(self.bot, datetime.now(timezone.utc) + timedelta(minutes=8))
         _, posted, kw = self.bot.sent[0]
-        self.assertIn("раз на тиждень", posted)
+        self.assertIn("раз на два тижні", posted)  # база рекламного бота недоступна: за замовчуванням 14 днів
         self.assertIn("@AdvertisingPotsdam_bot", posted)
         urls = [b.url for r in kw["reply_markup"].inline_keyboard for b in r if b.url]
         self.assertTrue(any("AdvertisingPotsdam_bot" in u for u in urls))
