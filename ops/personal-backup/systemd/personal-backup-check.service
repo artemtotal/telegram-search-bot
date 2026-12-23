@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly restore check of personal bot copies on Storage Box (personal_backup.py --check)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/personal_backup.py --conf /etc/personal-backup.conf --check
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h

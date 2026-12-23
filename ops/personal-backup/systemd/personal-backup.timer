@@ -1,0 +1,10 @@
+[Unit]
+Description=Night copy of personal bot databases, 04:15 Berlin (after Avtoceh copy 03:30 and mastera 03:40)
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 Europe/Berlin
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
