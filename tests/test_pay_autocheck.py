@@ -378,6 +378,42 @@ class PayAutoTest(_PayBase):
         self.assertEqual(counted, [0])
         self.assertEqual(self._payment(payment_id).status, "approved")
 
+    def test_expiry_job_first_then_receipt_is_not_checked(self):
+        # порядок «сначала истечение, потом чек»: настоящее задание 20:40, оплата без чека старше недели
+        import database
+        from user_jobs import housing_stale_states
+
+        pay_autocheck.journal().set_setting("mode", "auto")
+        housing_payment.handle_callback(_callback("housing:pay:m:3"), self.context)
+        session = self._session()
+        try:
+            row = session.query(HousingPayment).order_by(HousingPayment.id.desc()).first()
+            payment_id = row.id
+            row.created_at = datetime.utcnow() - timedelta(days=8)
+            session.commit()
+        finally:
+            session.close()
+        with mock.patch.object(database, "DBSession", sessionmaker(bind=self.engine)):
+            self.assertEqual(housing_stale_states.expire_payments(), 1)
+        housing_payment.handle_receipt(_photo(caption="оплатила"), self.context)
+        rc.ask_model.assert_not_called()
+        self.assertEqual(self._payment(payment_id).status, "expired")
+        self.assertEqual(self._decisions(), [])
+
+    def test_receipt_first_then_expiry_job_keeps_it_for_the_owner(self):
+        # порядок «сначала чек, потом истечение»: проверка в тени кончилась, чек ждёт владельца («sent»);
+        # задание 20:40 даже через месяц его не трогает
+        import database
+        from user_jobs import housing_stale_states
+
+        pay_autocheck.journal().set_setting("mode", "shadow")
+        payment_id, _ = self._pay()
+        self.assertEqual(self._payment(payment_id).status, "sent")
+        with mock.patch.object(database, "DBSession", sessionmaker(bind=self.engine)):
+            self.assertEqual(housing_stale_states.expire_payments(datetime.utcnow() + timedelta(days=30)), 0)
+        self.assertEqual(self._payment(payment_id).status, "sent")
+        self.assertEqual(self._decisions(), ["shadow_yes"])
+
     def test_payment_closed_during_the_check_goes_to_the_owner(self):
         pay_autocheck.journal().set_setting("mode", "auto")
 
