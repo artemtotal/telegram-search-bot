@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackContext, CallbackQueryHandler, Filters, MessageHandler
 
-from user_handlers import masters_hint, search_speed
+from user_handlers import kb_auto, masters_hint, search_speed
 
 from user_jobs import kb_common as kb
 
@@ -88,7 +88,8 @@ def _vector_ids(query: str) -> List[int]:
         return []
 
 
-def retrieve(query: str, timings: Optional[search_speed.Timings] = None) -> Tuple[List[dict], List[dict]]:
+def retrieve(query: str, timings: Optional[search_speed.Timings] = None,
+             exclude_msg_id: Optional[int] = None) -> Tuple[List[dict], List[dict]]:
     """(cards, raw messages not yet read by the builder)."""
     timings = search_speed.get_timings(timings)
 
@@ -127,14 +128,15 @@ def retrieve(query: str, timings: Optional[search_speed.Timings] = None) -> Tupl
             cursor = int(kb.get_meta(store, "cursor", "0"))
         finally:
             store.close()
-    raw = _fresh_messages(match, cursor)
+    raw = _fresh_messages(match, cursor, exclude_msg_id)
     logger.info("KB retrieve: %d vector + %d fts -> %d cards, %d fresh messages",
                 len(vector_ids), len(fts_ids), len(cards), len(raw))
     return cards, raw
 
 
-def _fresh_messages(match: Optional[str], cursor: int) -> List[dict]:
-    """Messages after the builder's cursor that match the question."""
+def _fresh_messages(match: Optional[str], cursor: int, exclude_msg_id: Optional[int] = None) -> List[dict]:
+    """Messages after the builder's cursor that match the question (23.12.2026: without the question itself,
+    otherwise an ad "answers" itself: 3 of 5 rejected drafts)."""
     if not match:
         return []
     try:
@@ -146,10 +148,10 @@ def _fresh_messages(match: Optional[str], cursor: int) -> List[dict]:
                        COALESCE(NULLIF(u.username, ''), u.fullname, '') AS author
                 FROM message_fts f JOIN message m ON m.id = f.rowid
                 LEFT JOIN user u ON u.id = m.from_id
-                WHERE message_fts MATCH ? AND m._id > ?
+                WHERE message_fts MATCH ? AND m._id > ? AND COALESCE(m.id, 0) != ?
                 ORDER BY m.date DESC LIMIT 15
                 """,
-                (match, cursor),
+                (match, cursor, int(exclude_msg_id or 0)),
             ).fetchall()
         finally:
             main.close()
@@ -213,17 +215,26 @@ PROACTIVE_EXTRA = """
 - До 900 символів, без вступів.
 """
 
+# 23.12.2026: відповідь іде в чат без власника (kb_auto, answers_mode=auto): коротше й без чужих мобільних.
+AUTO_EXTRA = """
+- Відповідь піде в чат одразу, без перевірки людиною: до 650 символів, не більше 4 пунктів, найсвіжіші першими.
+- Якщо довіднику нема чого сказати саме про це, НЕ пиши «у довіднику немає…», а поверни рівно SKIP.
+- Не радь оголошення, з якого прийшло питання, і не переказуй подробиці про здоров'я чи статус самої людини.
+- Номери мобільних телефонів приватних осіб не пиши: досить імені або ніка й посилання →https://t.me/...
+"""
+
 
 def answer(query: str, proactive: bool = False,
-           timings: Optional[search_speed.Timings] = None) -> Tuple[str, List[dict]]:
+           timings: Optional[search_speed.Timings] = None, auto: bool = False,
+           exclude_msg_id: Optional[int] = None) -> Tuple[str, List[dict]]:
     """(answer text, source dicts with link/date) — ("", []) if nothing usable."""
     timings = search_speed.get_timings(timings)
-    cards, raw = retrieve(query, timings)
+    cards, raw = retrieve(query, timings, exclude_msg_id)
     if not cards and not raw:
         return "", []
     prompt = ANSWER_PROMPT.format(
         today=datetime.utcnow().strftime("%Y-%m-%d"),
-        extra=PROACTIVE_EXTRA if proactive else "",
+        extra=(PROACTIVE_EXTRA + (AUTO_EXTRA if auto else "")) if proactive else "",
         context=_context(cards, raw),
         query=query,
     )
@@ -243,10 +254,17 @@ def answer(query: str, proactive: bool = False,
 
 # ── Proactive answers in the group ────────────────────────────────────────
 
+# 23.12.2026: «ищу\b» (раніше «Ищут специалистов» проходило як «Ищу»); з «?» також «хтось знає», «не знаете»,
+# «никто не знает», «чи … хтось» — у грудні так пропущено ~6 справжніх питань про майстрів.
 _ASK_RE = re.compile(
     r"(підкаж|подскаж|порад|посовет|порекоменд|рекоменд|кто знает|хто знає|хто може|кто может"
-    r"|где найти|де знайти|где можно|де можна|есть ли|чи є |шукаю|ищу|нужен|нужна|нужно найти"
+    r"|где найти|де знайти|где можно|де можна|есть ли|чи є |шукаю|ищу\b|нужен|нужна|нужно найти"
     r"|потрібен|потрібна|wer kennt|empfehl|kennt jemand)",
+    re.IGNORECASE,
+)
+_ASK_Q_RE = re.compile(
+    r"(хтось\s+знає|хто-небудь\s+знає|кто-(?:то|нибудь)\s+знает|не\s+знаєте|не\s+знаете|ніхто\s+не\s+знає|никто\s+не\s+знает"
+    r"|чи\s+\w+\s+хтось|может\s+кто|може\s+хтось|есть\s+кто|є\s+хтось|кто-то\s+может|хтось\s+може)",
     re.IGNORECASE,
 )
 # \b matters: "Потсдам" contains "сдам".
@@ -264,6 +282,8 @@ def looks_like_question(text: str) -> bool:
         return False
     if _OFFER_RE.search(text):
         return False
+    if "?" in text and _ASK_Q_RE.search(text):
+        return True
     return bool(_ASK_RE.search(text)) and ("?" in text or bool(re.match(
         r"\s*(шукаю|ищу|нужен|нужна|потрібен|потрібна|порадьте|посоветуйте|подскажите|підкажіть)",
         text, re.IGNORECASE)))
@@ -327,17 +347,29 @@ def on_group_message(update: Update, context: CallbackContext) -> None:
     if message is None or not message.text:
         return
     user = message.from_user
-    if user is None or user.is_bot or _is_real_reply(message):
+    if user is None or user.is_bot:
+        return
+    # 23.12.2026: «не те / застаріло / бот, прибери» у відповідь на автовідповідь — бот її прибирає.
+    try:
+        if kb_auto.maybe_criticism(message, user, context):
+            return
+    except Exception:
+        logger.exception("Criticism check failed")
+    if _is_real_reply(message):
         return
     text = message.text
     if "потсдамбот" in text.lower() or "потсдам бот" in text.lower():
         return
-    sent = False
-    if KB_PROACTIVE != "off" and looks_like_question(text) and ready():
-        sent = _proactive_answer(message, user, text, context)
-    if not sent:
-        # 26.11.2026: шукають майстра, а відповіді з довідника в чат не було: коротке посилання на каталог.
-        masters_hint.maybe_reply(message, user, text)
+    # 23.12.2026: усі рішення (чернетка / сам у чат / мовчати й чому) — у kb_auto, режим answers_mode.
+    try:
+        handled, suppress_hint = kb_auto.process(message, user, text, context)
+    except Exception:
+        logger.exception("Auto answer failed")
+        handled, suppress_hint = False, False
+    if handled and suppress_hint:
+        return
+    # 26.11.2026: шукають майстра, а відповіді з довідника в чат не було: коротке посилання на каталог.
+    masters_hint.maybe_reply(message, user, text)
 
 
 def _proactive_answer(message, user, text: str, context: CallbackContext) -> bool:
@@ -415,19 +447,29 @@ def on_admin_button(update: Update, context: CallbackContext) -> None:
                 query.answer("Вже оброблено")
                 return
             status = "rejected"
+            posted_id = None
             if action == "send":
                 try:
-                    context.bot.send_message(
+                    # 23.12.2026: під відповіддю також «✖ Прибрати» (автор питання або адмін чату).
+                    posted = context.bot.send_message(
                         row["chat_id"], row["answer"], reply_to_message_id=row["msg_id"],
                         parse_mode=None, disable_web_page_preview=True,
-                        allow_sending_without_reply=True, reply_markup=_proactive_markup(row["question"] or ""),
+                        allow_sending_without_reply=True,
+                        reply_markup=kb_auto._markup(row["id"], row["question"] or "",
+                                                     rules=(row["answer"] or "").startswith("📌")),
                     )
+                    posted_id = getattr(posted, "message_id", None)
                     status = "sent"
                 except Exception as exc:
                     logger.exception("Sending approved proactive answer failed")
                     query.answer(f"Не вдалося: {exc}"[:190], show_alert=True)
                     return
-            store.execute("UPDATE proactive SET status = ? WHERE id = ?", (status, row["id"]))
+            kb_auto.ensure_columns(store)
+            now = kb_auto._fmt(kb_auto._now())
+            store.execute(
+                "UPDATE proactive SET status = ?, decided_at = ?, posted_at = ?, bot_msg_id = ?, "
+                "reason = CASE WHEN ? = 'rejected' THEN 'owner_rejected' ELSE reason END WHERE id = ?",
+                (status, now, now if status == "sent" else None, posted_id, status, row["id"]))
             store.commit()
         finally:
             store.close()
@@ -439,8 +481,10 @@ def on_admin_button(update: Update, context: CallbackContext) -> None:
         pass
 
 
+# 23.12.2026: Filters.update.message — лише нові повідомлення. Раніше PTB 13 ловив і змінені (edited_message):
+# бот пропонував відповідь на питання 6-тижневої давності, 2023 року і двічі на одне повідомлення.
 group_handler = MessageHandler(
-    Filters.text & Filters.chat_type.groups & ~Filters.command,
+    Filters.update.message & Filters.text & Filters.chat_type.groups & ~Filters.command,
     on_group_message,
     run_async=True,
 )

@@ -39,6 +39,7 @@ from user_handlers import (
 from user_handlers import housing_winback
 from user_handlers import housing_pay_nudge
 from user_handlers import masters_hint
+from user_handlers import kb_auto
 from user_handlers import housing_site
 from user_handlers import webapp_access
 from user_handlers import app_news
@@ -161,6 +162,8 @@ if os.getenv("KB_BUILDER_ENABLED", "1") == "1":
 if equeue_monitor.ENABLED:   # 17.12.2026: ДП «Документ» вимкнено
     job.run_repeating(equeue_monitor.check_job, interval=900, first=90)
 job.run_repeating(join_gate.expire_job, interval=600, first=120)   # заявки, на які не відповіли за timeout_minutes
+# 23.12.2026: автовідповіді довідника, що чекають (затримка, ніч): раз на хвилину (kb_auto, answers_mode).
+job.run_repeating(kb_auto.tick_job, interval=60, first=75)
 # DP Document test weeks: the check-log report goes to the admin on day 7 and 14.
 if equeue_monitor.ENABLED:
     job.run_daily(equeue_monitor.report_job, time=equeue_monitor.REPORT_TIME)
@@ -291,6 +294,7 @@ job.run_daily(housing_send_audit.daily_send_audit_job, time=housing_send_audit.A
 
 dispatcher.add_handler(msg_ai.handler)
 dispatcher.add_handler(kb_search.callback_handler)
+dispatcher.add_handler(kb_auto.callback_handler)   # 23.12.2026: «✖ Прибрати» під автовідповіддю
 dispatcher.add_handler(faq_admin.handler)
 dispatcher.add_handler(equeue_monitor.command_handler)
 dispatcher.add_handler(equeue_monitor.callback_handler)
@@ -342,6 +346,8 @@ dispatcher.add_handler(kb_search.group_handler, group=4)
 dispatcher.add_handler(ad_shadow.group_handler, group=5)
 # 27.11.2026: службові повідомлення Mini App каталогу (write_access_allowed, web_app_data): лише відмітка в базі, без відповіді.
 dispatcher.add_handler(webapp_access.handler, group=6)
+# 23.12.2026: команди власника /answers, /auto_off, /auto_on — окрема група, щоб інші обробники їх не перехопили.
+dispatcher.add_handler(kb_auto.command_handler, group=7)
 
 def run_telethon_thread():
     loop = asyncio.new_event_loop()

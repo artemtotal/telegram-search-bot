@@ -1308,6 +1308,16 @@ def daily_filter_summary_job(context: CallbackContext) -> None:
         shadow = ""
     if shadow:
         text = f"{text}\n\n{shadow}" if text else shadow
+    try:
+        # 23.12.2026: автовідповіді довідника за добу: відповів / промовчав і чому / прибрали (kb_auto).
+        from user_handlers import kb_auto
+
+        answers = kb_auto.summary_text(since, until)
+    except Exception:
+        logger.exception("Could not build the auto answers line")
+        answers = ""
+    if answers:
+        text = f"{text}\n\n{answers}" if text else answers
     # 02.12.2026: сюди же копятся ошибки и предупреждения служб за сутки (user_jobs/admin_digest).
     errors_count = len(admin_digest.pending())
     errors, errors_upto = admin_digest.build()

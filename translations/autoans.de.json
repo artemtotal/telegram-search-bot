@@ -1,0 +1,16 @@
+{
+  "autoans.header": "🤖 Im Chat wurde früher empfohlen:",
+  "autoans.legal": "ℹ️ Das sind Erfahrungen aus dem Chat, keine Rechtsberatung. Bitte auf der offiziellen Seite oder in einer Beratung prüfen.",
+  "autoans.housing": "🏘 Auf Wohnungssuche? Neue Wohnungen in Potsdam sofort in Telegram — Monitoring bei @{bot} (Knopf «🏘 Wohnen»).",
+  "autoans.more": "Weitere Fragen: schreiben Sie «potsdambot» und Ihre Frage.",
+  "autoans.phone_hidden": "(Nummer in der verlinkten Nachricht)",
+  "autoans.btn.remove": "✖ Entfernen",
+  "autoans.btn.adbot": "📢 Werbung im Chat",
+  "autoans.removed": "Entfernt. Danke für den Hinweis!",
+  "autoans.remove_denied": "Diese Antwort können nur die fragende Person oder die Admins entfernen.",
+  "autoans.remove_gone": "Diese Antwort gibt es nicht mehr.",
+  "autoans.rules": "📌 So veröffentlichen Sie Anzeigen in unserem Chat:\n• Eigene Sachen, Verschenken und Suchen sind kostenlos, dieselbe Anzeige aber höchstens {period}.\n• Werbung für Dienstleistungen und Firmen ist kostenpflichtig und läuft über @AdvertisingPotsdam_bot, ab 5 € pro Beitrag.\n• Gemeinnützige und ehrenamtliche Anzeigen sind kostenlos.\nAlle Regeln: https://telegra.ph/Pravila-chatu-Potsdam-11-07",
+  "autoans.period.7": "einmal pro Woche",
+  "autoans.period.14": "einmal in zwei Wochen",
+  "autoans.period.n": "einmal in {n} Tagen"
+}
