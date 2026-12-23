@@ -188,7 +188,7 @@ class KbRetrieveParallelTests(unittest.TestCase):
                 patch.object(kb_search, "_vector_ids", slow_vector), \
                 patch.object(kb_search, "_store", lambda: Store()), \
                 patch.object(kb_search.kb, "get_meta", lambda *a, **k: "0"), \
-                patch.object(kb_search, "_fresh_messages", lambda m, c: []):
+                patch.object(kb_search, "_fresh_messages", lambda m, c, exclude_msg_id=None: []):
             t0 = time.monotonic()
             cards, raw = kb_search.retrieve("перевезення меблів", timings)
             elapsed = time.monotonic() - t0
