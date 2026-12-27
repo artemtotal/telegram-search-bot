@@ -3,22 +3,28 @@ Weekly job: scan ALL topic categories for new FAQ entries.
 For each of 53 categories, fetches recent messages from the DB,
 extracts practical facts via Gemini, deduplicates, and auto-saves to faq.json.
 Admin gets a summary. No manual intervention needed.
+
+27.12.2026: a busy gateway no longer costs a week. On HTTP 429 we wait as long as
+the gateway says, then ask the spare model; categories that still got no answer
+(or were cut off by a restart) are kept in faq_learn_missed.json and picked up
+by run_faq_learn_missed the next night.
 """
 
 import json
 import logging
 import os
 import re
+import threading
 import time
 
 from datetime import datetime, timedelta
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 from sqlalchemy import func
 from telegram.ext import CallbackContext
 
 from database import Chat, DBSession, Message, User
-from user_handlers.msg_ai import _call_ai
+from user_handlers import msg_ai
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +38,13 @@ FAQ_PATH           = os.getenv("FAQ_PATH", "/app/config/faq.json")
 LEARN_DAYS         = int(os.getenv("FAQ_LEARN_DAYS", "30"))    # look back N days
 MSGS_PER_CAT       = int(os.getenv("FAQ_MSGS_PER_CAT", "100")) # messages fetched per category
 SLEEP_BETWEEN      = float(os.getenv("FAQ_SLEEP", "1.5"))       # seconds between AI calls
+MISSED_PATH        = os.getenv("FAQ_MISSED_PATH") or os.path.join(os.path.dirname(FAQ_PATH) or ".", "faq_learn_missed.json")
+RATE_LIMIT_MAX_WAIT = 120      # longest wait on HTTP 429; told to wait longer -> the spare model at once
+RATE_LIMIT_DEFAULT_WAIT = 30   # the gateway did not say how long
+MAIN_MODEL_PAUSE   = 300       # main model still silent after the wait: use the spare one this long
+GIVE_UP_AFTER      = 3         # so many chunks in a row without any model: leave the rest for the next night
+
+_run_lock = threading.Lock()   # the weekly run and the nightly pick-up both rewrite faq.json
 
 _BOT_ADDRESS_PATTERN = (
     r"(?<!\w)(?:потсдамбот|посдамбот|потсдам\ бот)(?!\w)"
@@ -283,16 +296,69 @@ def _fetch_category_messages(session, chat_ids, keywords, days, limit) -> List[s
     return msgs[:limit]
 
 
+# ── Model with patience ───────────────────────────────────────────────────────
+
+class _PatientModel:
+    """Main model -> wait as told on 429 and ask again -> spare model -> only then a failure."""
+
+    def __init__(self):
+        self.main_paused_until = 0.0
+
+    def _ask_main(self, prompt: str) -> msg_ai.AiReply:
+        reply = msg_ai.ai_request(prompt, max_tokens=2048, timeout=30)
+        if reply.status != 429:
+            return reply
+        wait = RATE_LIMIT_DEFAULT_WAIT if reply.retry_after is None else reply.retry_after
+        if wait <= RATE_LIMIT_MAX_WAIT:
+            logger.info(f"  Model is busy, waiting {wait:.0f} s")
+            time.sleep(wait + 1)
+            reply = msg_ai.ai_request(prompt, max_tokens=2048, timeout=30)
+            wait = reply.retry_after or 0
+        if not reply.text:
+            self.main_paused_until = time.time() + max(wait, MAIN_MODEL_PAUSE)
+        return reply
+
+    def ask(self, prompt: str) -> Optional[str]:
+        """The answer or None when no model answered (nothing useful is "NONE", so an empty reply is a failure too)."""
+        reasons = []
+        if time.time() >= self.main_paused_until:
+            reply = self._ask_main(prompt)
+            if reply.text:
+                return reply.text
+            reasons.append(reply.reason or "empty reply")
+        spare = msg_ai.FAST_AI_MODEL
+        if spare != msg_ai.AI_MODEL:
+            reply = msg_ai.ai_request(prompt, max_tokens=2048, timeout=60, model=spare)
+            if reply.text:
+                return reply.text
+            reasons.append(f"{spare}: {reply.reason or 'empty reply'}")
+        msg_ai._queue_ai_failure("автообучение FAQ, " + ", ".join(reasons or ["модель на паузе"]))
+        return None
+
+
+# ── Categories the model did not get to ───────────────────────────────────────
+
+def _load_missed() -> List[str]:
+    names = _load_json(MISSED_PATH, [])
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def _save_missed(names: List[str]) -> None:
+    if names or os.path.exists(MISSED_PATH):
+        _save_json(MISSED_PATH, names)
+
+
 # ── Main job ──────────────────────────────────────────────────────────────────
 
-def _faq_quiet(added: int, total: int) -> bool:
+def _faq_quiet(added: int, total: int, failed: int = 0, catch_up: bool = False) -> bool:
     """23.12.2026: итог автообучения (вс 04:00, ночью) админу не шлём — только журнал тишины.
     В сводку попадёт строка, если FAQ не пополнялся QUIET_FAQ_STALE_WEEKS недель подряд. QUIET_RULES=0 — как было."""
     try:
         from user_jobs import evening_quiet
 
-        return evening_quiet.info_instead_of_message("faq:learn", f"FAQ автообучение: +{added}", added=int(added),
-                                                     total=int(total))
+        return evening_quiet.info_instead_of_message("faq:catchup" if catch_up else "faq:learn",
+                                                     f"FAQ автообучение: +{added}", added=int(added),
+                                                     total=int(total), failed=int(failed))
     except Exception:
         logger.exception("Could not note the FAQ result quietly")
         return False
@@ -301,14 +367,36 @@ def _faq_quiet(added: int, total: int) -> bool:
 def run_faq_learn(context: CallbackContext) -> None:
     """Scheduler entry point — immediately hands off to a daemon thread
     so the job-queue thread is freed and the bot stays responsive."""
-    import threading
     t = threading.Thread(target=_faq_learn_worker, args=(context,), daemon=True, name="faq-learn")
     t.start()
 
 
-def _faq_learn_worker(context: CallbackContext) -> None:
-    """Weekly job: scan all topic categories and extract new FAQ entries."""
-    logger.info("FAQ category-learn job started")
+def run_faq_learn_missed(context: CallbackContext) -> None:
+    """Nightly: only the categories the last run could not finish. Nothing missed - nothing to do."""
+    missed = _load_missed()
+    if not missed:
+        return
+    t = threading.Thread(target=_faq_learn_worker, args=(context, missed), daemon=True, name="faq-learn")
+    t.start()
+
+
+def _faq_learn_worker(context: CallbackContext, only: Optional[List[str]] = None) -> None:
+    if not _run_lock.acquire(blocking=False):
+        logger.info("FAQ category-learn job is already running, skipping")
+        return
+    try:
+        _learn(context, only)
+    except Exception:
+        logger.exception("FAQ category-learn job failed; unfinished categories stay for the next night")
+    finally:
+        _run_lock.release()
+
+
+def _learn(context: CallbackContext, only: Optional[List[str]] = None) -> None:
+    """Scan the topic categories (all of them, or `only` these names) and extract new FAQ entries."""
+    catch_up = only is not None
+    categories = [c for c in CATEGORIES if not catch_up or c["name"] in only]
+    logger.info(f"FAQ category-learn job started ({'pick-up, ' if catch_up else ''}{len(categories)} categories)")
 
     session = DBSession()
     try:
@@ -323,11 +411,19 @@ def _faq_learn_worker(context: CallbackContext) -> None:
     existing_faq = _load_json(FAQ_PATH, [])
     all_entries = list(existing_faq)  # working copy for dedup
     new_entries = []
+    missed = []
+    silent_in_a_row = 0
+    model = _PatientModel()
+    # Results are saved at the end, so until then everything counts as missed: a restart loses nothing.
+    _save_missed([c["name"] for c in categories])
 
-    total_cats = len(CATEGORIES)
-    for idx, cat in enumerate(CATEGORIES, 1):
+    total_cats = len(categories)
+    for idx, cat in enumerate(categories, 1):
         name = cat["name"]
         keywords = cat["search"]
+        if silent_in_a_row >= GIVE_UP_AFTER:
+            missed.append(name)
+            continue
         logger.info(f"\n[{idx}/{total_cats}] {name}")
 
         session = DBSession()
@@ -349,11 +445,13 @@ def _faq_learn_worker(context: CallbackContext) -> None:
             chunk_date = chunk[0][1:11] if chunk else ""
             prompt = EXTRACT_PROMPT.format(category=name, messages="\n".join(chunk))
 
-            raw = _call_ai(prompt, max_tokens=2048, timeout=30)
-            if not raw:
-                logger.info("  AI returned empty, skipping chunk")
-                time.sleep(SLEEP_BETWEEN)
-                continue
+            raw = model.ask(prompt)
+            if raw is None:
+                logger.warning("  No model answered, the category is left for the next night")
+                missed.append(name)
+                silent_in_a_row += 1
+                break
+            silent_in_a_row = 0
 
             entries = _parse_response(raw, chunk_date)
             for entry in entries:
@@ -368,15 +466,21 @@ def _faq_learn_worker(context: CallbackContext) -> None:
 
             time.sleep(SLEEP_BETWEEN)
 
+    if missed:
+        logger.warning(f"No model answer for {len(missed)} of {total_cats} categories, next try the next night")
+    missed_note = f"Модель не відповіла: {len(missed)} категорій, доберу наступної ночі\n" if missed else ""
+
     if not new_entries:
-        logger.info(f"No new FAQ entries found this week ({total_cats} categories checked)")
-        if ADMIN_ID is not None and not _faq_quiet(0, len(existing_faq)):
+        _save_missed(missed)
+        logger.info(f"No new FAQ entries found ({total_cats} categories checked)")
+        if ADMIN_ID is not None and not _faq_quiet(0, len(existing_faq), len(missed), catch_up) and not catch_up:
             try:
                 context.bot.send_message(
                     chat_id=ADMIN_ID,
                     text=(
                         f"🤖 FAQ авто-навчання: нічого нового за {LEARN_DAYS} днів\n"
-                        f"({total_cats} категорій перевірено, дублікатів не рахується)\n"
+                        f"({total_cats - len(missed)} категорій перевірено, дублікатів не рахується)\n"
+                        f"{missed_note}"
                         f"Всього в FAQ: {len(existing_faq)}"
                     )
                 )
@@ -384,11 +488,13 @@ def _faq_learn_worker(context: CallbackContext) -> None:
                 pass
         return
 
-    # Save
+    # Save (re-read first: with the waits the run is longer, the admin may have edited the FAQ meanwhile)
+    existing_faq = _load_json(FAQ_PATH, existing_faq)
     updated_faq = existing_faq + new_entries
     if not _save_json(FAQ_PATH, updated_faq):
-        logger.error("Failed to save updated faq.json")
+        logger.error("Failed to save updated faq.json")   # everything stays missed: next night again
         return
+    _save_missed(missed)
 
     logger.info(f"\n{'='*60}")
     logger.info(f"Done! Added {len(new_entries)} new entries. FAQ total: {len(updated_faq)}")
@@ -403,7 +509,8 @@ def _faq_learn_worker(context: CallbackContext) -> None:
     # Send in chunks (Telegram 4096 char limit)
     header = (
         f"🤖 FAQ авто-навчання: +{len(new_entries)} нових записів\n"
-        f"({total_cats} категорій • {LEARN_DAYS} днів • всього в FAQ: {len(updated_faq)})\n\n"
+        f"({total_cats - len(missed)} категорій • {LEARN_DAYS} днів • всього в FAQ: {len(updated_faq)})\n"
+        f"{missed_note}\n"
     )
     body = "\n".join(summary_lines)
     full_text = header + body
@@ -411,7 +518,7 @@ def _faq_learn_worker(context: CallbackContext) -> None:
     if ADMIN_ID is None:
         logger.warning("ADMIN_ID is not set; FAQ summary notification skipped")
         return
-    if _faq_quiet(len(new_entries), len(updated_faq)):
+    if _faq_quiet(len(new_entries), len(updated_faq), len(missed), catch_up):
         return
     for i in range(0, len(full_text), chunk_size_tg):
         try:

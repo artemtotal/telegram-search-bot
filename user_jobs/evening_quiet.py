@@ -50,8 +50,10 @@ def enabled() -> bool:
 SURGE_FACTOR = _env_num("QUIET_SURGE_FACTOR", 3)          # «участились»: во столько раз чаще обычного
 SURGE_MIN = int(_env_num("QUIET_SURGE_MIN", 5))           # и не меньше стольких за 7 дней
 SURGE_COOLDOWN = 7 * 86400                                # одна строка «участились» на источник раз в 7 дней
-AI_MIN = int(_env_num("QUIET_AI_MIN", 10))                # ИИ не ответил: в «Сломано» от стольких за сутки
-AI_STALE_HOURS = _env_num("QUIET_AI_STALE_HOURS", 2)      # …или последний удачный ответ модели старше
+# ИИ не ответил (27.12.2026): был удачный ответ после последнего сбоя — прошло само, не «Сломано»;
+# не было — «Сломано», если сбоев от AI_MIN за сутки или последний удачный ответ старше AI_STALE_HOURS
+AI_MIN = int(_env_num("QUIET_AI_MIN", 10))                # прошло само, но сбоев столько — строка «Для сведения»
+AI_STALE_HOURS = _env_num("QUIET_AI_STALE_HOURS", 2)
 SLOW_MIN = int(_env_num("QUIET_SLOW_MIN", 5))             # медленных поисков за сутки для отдельного сообщения 21:05
 LEAVE_FACTOR = _env_num("QUIET_LEAVE_FACTOR", 3)          # блокировок за сутки больше среднего за 4 недели во столько раз
 LEAVE_MIN = int(_env_num("QUIET_LEAVE_MIN", 5))           # …и не меньше
@@ -243,20 +245,54 @@ def _audit_line(g: dict) -> str:
 
 
 def _ai_last_ok() -> float:
-    """Последний удачный ответ модели в этом процессе; 0 — не было (или не знаем).
+    """Последний удачный ответ модели из любого пути (ai_mark, файл); 0 — ни одного не отмечено.
 
     24.12.2026 (проверка): раньше при 0 бралось время запуска бота — после вечернего перезапуска модель,
-    молчавшая весь день, выглядела «свежей», и редкие ошибки ИИ молчали. Время запуска — не ответ модели."""
+    молчавшая весь день, выглядела «свежей», и редкие ошибки ИИ молчали. Время запуска — не ответ модели.
+    27.12.2026: отметка health_beat знает только ответы людям в этом процессе; ai_mark — ещё справочник
+    (kb_builder), слова поиска, письма, автообучение FAQ и время до перезапуска."""
+    known = [0.0]
     try:
         from user_jobs import health_beat  # noqa: PLC0415
 
-        return float(health_beat.snapshot().get("ai", {}).get("last_ok") or 0)
+        known.append(float(health_beat.snapshot().get("ai", {}).get("last_ok") or 0))
     except Exception:
-        return 0.0
+        logger.exception("Could not read the health beat")
+    try:
+        from user_jobs import ai_mark  # noqa: PLC0415
+
+        known.append(ai_mark.last_ok())
+    except Exception:
+        logger.exception("Could not read the AI answer mark")
+    return max(known)
+
+
+def _ai_part(groups: List[dict], now: float) -> Tuple[Optional[dict], Optional[tuple]]:
+    """(строка сводки или None, запись «прошло само» или None) по сбоям ИИ-модели за сутки."""
+    total = sum(g["n"] for g in groups)
+    first, last_err = min(g["first"] for g in groups), max(g["last"] for g in groups)
+    last_ok = _ai_last_ok()
+    passed = ("ai", "ИИ-модель не ответила (шлюз)", total)
+    if last_ok > last_err:
+        if total < AI_MIN:
+            return None, passed
+        when = _dm(first) if total == 1 else f"с {_dm(first)} до {_dm(last_err)}"
+        return {"key": "ai", "kind": "info", "since": first,
+                "text": f"🟡 ИИ-модель не ответила ×{total} ({when}), прошло само: "
+                        f"после этого отвечала, последний раз {_dm(last_ok)}"}, passed
+    if total < AI_MIN and last_ok and now - last_ok <= AI_STALE_HOURS * 3600:
+        return None, passed   # единичный сбой только что, незадолго до него модель отвечала
+    text = f"🟡 ИИ-модель не ответила ×{total} за сутки · с {_dm(first)}"
+    text += f"\n   после последнего сбоя ({_dm(last_err)}) удачных ответов не было"
+    if last_ok:
+        text += f", последний удачный ответ модели {_dm(last_ok)}"
+    return {"key": "ai", "kind": "broken", "text": text, "since": first}, None
 
 
 def errors_part(now: Optional[float] = None) -> Tuple[List[dict], float, List[tuple]]:
-    """Строки «Сломано» из копилки, метка «до какого события» и список замолчавших (записать после доставки)."""
+    """Строки из копилки, метка «до какого события» и список замолчавших (записать после доставки).
+
+    Строки — «Сломано»; kind "info" (много сбоев ИИ, но прошло само) collect кладёт в «Для сведения»."""
     from user_jobs import admin_digest  # noqa: PLC0415
 
     now = now or _now()
@@ -280,21 +316,11 @@ def errors_part(now: Optional[float] = None) -> Tuple[List[dict], float, List[tu
             continue
         broken.append({"key": g["source"], "kind": "broken", "text": _broken_line(g), "since": g["first"]})
     if ai_groups:
-        total = sum(g["n"] for g in ai_groups)
-        last_ok = _ai_last_ok()
-        last_err = max(g["last"] for g in ai_groups)
-        # молчим, только если модель потом ответила (после последней ошибки) или ответила недавно;
-        # удачного ответа нет вовсе (например, после перезапуска) — не знаем, что прошло, значит показываем
-        stale = last_ok <= last_err and (not last_ok or now - last_ok > AI_STALE_HOURS * 3600)
-        if total >= AI_MIN or stale:
-            first = min(g["first"] for g in ai_groups)
-            text = f"🟡 ИИ-модель не ответила ×{total} за сутки · с {_dm(first)}"
-            if stale:
-                text += (f"\n   последний удачный ответ модели {_dm(last_ok)}" if last_ok
-                         else "\n   удачных ответов модели с перезапуска бота не было")
-            broken.append({"key": "ai", "kind": "broken", "text": text, "since": first})
-        else:
-            quiet.append(("ai", "ИИ-модель не ответила (шлюз)", total))
+        line, passed = _ai_part(ai_groups, now)
+        if line:
+            broken.append(line)
+        if passed:
+            quiet.append(passed)
     return broken, upto, quiet
 
 
@@ -391,11 +417,37 @@ def _count_info(source: str, since_ts: float, until_ts: float, **match) -> int:
 
 
 def faq_stale(now: Optional[float] = None) -> bool:
-    """Последние FAQ_STALE_WEEKS еженедельных прогонов автообучения не добавили ничего."""
-    runs = [i for i in _read_log() if i.get("source") == "faq:learn" and i.get("kind") == "info"]
-    runs.sort(key=lambda i: float(i["ts"]))
+    """Последние FAQ_STALE_WEEKS еженедельных прогонов автообучения не добавили ничего.
+
+    27.12.2026: прогон, где модель не ответила и ничего не добавлено, — не «нечего добавить», его не считаем;
+    добранное ночью (faq:catchup) считается пополнением."""
+    log = sorted((i for i in _read_log() if i.get("kind") == "info"), key=lambda i: float(i["ts"]))
+    runs = [i for i in log if i.get("source") == "faq:learn" and (i.get("added") or not i.get("failed"))]
     tail = runs[-FAQ_STALE_WEEKS:]
-    return len(tail) >= FAQ_STALE_WEEKS and all(int(i.get("added", 0) or 0) == 0 for i in tail)
+    if len(tail) < FAQ_STALE_WEEKS or any(int(i.get("added", 0) or 0) for i in tail):
+        return False
+    return not any(i.get("source") == "faq:catchup" and int(i.get("added", 0) or 0)
+                   and float(i["ts"]) >= float(tail[0]["ts"]) for i in log)
+
+
+SURVEY_LABELS = {
+    "found": "нашли жильё", "fine": "всё хорошо", "few": "мало квартир", "mismatch": "не те квартиры",
+    "price": "дорого", "hard": "неудобно или непонятно",
+}
+
+
+def _survey_line(since_ts: float, until_ts: float) -> str:
+    """27.12.2026: словами самих ответов. Раньше «мало квартир» и «неудобно» шли как «дорого / не подходит»."""
+    counts: Dict[str, int] = {}
+    for item in _read_log():
+        if item.get("kind") == "info" and item.get("source") == "survey" and since_ts <= float(item["ts"]) < until_ts:
+            code = str(item.get("code") or "?").split(":", 1)[0]
+            counts[code] = counts.get(code, 0) + int(item.get("n", 1) or 1)
+    if not counts:
+        return ""
+    parts = [f"{html.escape(SURVEY_LABELS.get(code, code))} {n}"
+             for code, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return f"📝 Опрос: ответов {sum(counts.values())}: {', '.join(parts)}"
 
 
 def weekly_part(until: datetime) -> List[dict]:
@@ -427,7 +479,7 @@ def weekly_part(until: datetime) -> List[dict]:
         from user_handlers import housing_leave  # noqa: PLC0415
 
         evs = housing_leave.events(since, until)
-        blocked = [e for e in evs if e["kind"] == "blocked"]
+        blocked = _blocked_now(evs)   # 27.12.2026: люди, а не события; кто за неделю вернулся, не считается
         stopped = {e["user_id"] for e in evs if e["kind"] == "stopped"}
         found = {e["user_id"] for e in evs if e["kind"] == "found"}
         parts = []
@@ -459,10 +511,9 @@ def weekly_part(until: datetime) -> List[dict]:
     booked = _count_info("booking", s, u)
     if booked:
         lines.append(f"✅ Записались через бота: {booked}")
-    survey = _count_info("survey", s, u)
+    survey = _survey_line(s, u)
     if survey:
-        negative = _count_info("survey", s, u, negative=True)
-        lines.append(f"📝 Опрос: ответов {survey}, из них «дорого / не подходит» {negative}")
+        lines.append(survey)
     if faq_stale(u):
         lines.append(f"🤖 FAQ не пополнялся {FAQ_STALE_WEEKS} недели подряд")
     return [{"key": f"week:{i}", "kind": "week", "text": line} for i, line in enumerate(lines)]
@@ -548,7 +599,8 @@ def collect(bot, since: datetime, until: datetime, now: Optional[float] = None):
     except Exception:
         # копилку не трогаем (upto=0): события останутся до следующей сводки или до QUIET_RULES=0
         errors, upto, quiet = [_failed_part("Ошибки служб")], 0.0, []
-    broken += errors
+    passed_info = [e for e in errors if e.get("kind") == "info"]
+    broken += [e for e in errors if e.get("kind") != "info"]
     try:
         surge = surge_lines(now)
     except Exception:
@@ -556,7 +608,7 @@ def collect(bot, since: datetime, until: datetime, now: Optional[float] = None):
         broken.append(_failed_part("Участились"))
     broken += surge
     weekly = weekly_due(until)
-    week = weekly_part(until) if weekly else []
+    week = passed_info + (weekly_part(until) if weekly else [])
     try:
         # 24.12.2026: строка автоответов (kb_auto.digest_item): первые 14 дней auto — каждый вечер «для сведения»,
         # убрали ответ или автопауза — «Требует тебя», дальше — раз в неделю; в draft/off строки нет
@@ -654,7 +706,11 @@ def daily_job(context) -> None:
     else:
         logger.info("Вечерняя сводка: тихий день, сообщения нет")
     for source, title, n in quiet:
-        note_healed(source, title, n)
+        if source == "ai":
+            # 27.12.2026: одна ночь с 9 отказами подряд — один случай, иначе завтра «участились» в «Сломано»
+            note_healed_day(source, title, until, n)
+        else:
+            note_healed(source, title, n)
     mark_surge_reported(surge, now)
     if upto:
         admin_digest.mark_delivered(upto)

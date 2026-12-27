@@ -20,6 +20,8 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 import requests
 
+from user_jobs import ai_mark
+
 log = logging.getLogger(__name__)
 
 KB_DB_PATH = os.getenv("KB_DB_PATH", "/app/config/kb.db")
@@ -145,6 +147,7 @@ def chat(prompt: str, models: Sequence[str], timeout: float = 60, max_tokens: in
                 continue
             text = (response.json()["choices"][0]["message"].get("content") or "").strip()
             if text:
+                ai_mark.ok(model)   # 27.12.2026: и ответы людям, и kb_builder (другой процесс)
                 return text, model
         except Exception as exc:
             log.warning("LLM %s failed: %s", model, exc)

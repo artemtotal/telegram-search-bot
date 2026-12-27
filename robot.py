@@ -45,7 +45,7 @@ from user_handlers import housing_site
 from user_handlers import webapp_access
 from user_handlers import app_news
 from user_jobs.commands_set import set_bot_commands
-from user_jobs.faq_learn import run_faq_learn
+from user_jobs.faq_learn import run_faq_learn, run_faq_learn_missed
 from user_jobs import propotsdam_monitor
 from user_jobs import semmelhaack_monitor
 from user_jobs import schoba_monitor
@@ -119,6 +119,8 @@ def _next_sunday_3am_utc(now=None):
 # An explicit datetime is required because a time-only value means the next
 # 03:00 on any day, not specifically Sunday.
 job.run_repeating(run_faq_learn, interval=604800, first=_next_sunday_3am_utc())
+# 27.12.2026: categories left without a model answer are picked up every night at 03:30 UTC, not a week later
+job.run_daily(run_faq_learn_missed, time=datetime.time(3, 30, tzinfo=datetime.timezone.utc))
 
 _qdrant_update_process = None
 

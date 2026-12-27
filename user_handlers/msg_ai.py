@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from datetime import datetime, time as dtime, timedelta
-from typing import List, Dict, Optional
+from typing import List, Dict, NamedTuple, Optional
 
 import pytz
 import requests
@@ -1432,11 +1432,37 @@ def _queue_ai_failure(reason: str) -> None:
 
 AI_BUSY_TEXT = "Зараз не можу відповісти, спробуйте за годину."
 from user_jobs import health_beat  # 02.12.2026: серия заглушек «спробуйте за годину» видна внешнему сторожу
+from user_jobs import ai_mark  # 27.12.2026: удачный ответ модели виден вечерней сводке из всех путей
 
 
-def _call_ai(prompt: str, max_tokens: int = 8192, timeout: int = 90,
-             model: Optional[str] = None) -> str:
-    """Call the configured OpenAI-compatible endpoint."""
+class AiReply(NamedTuple):
+    """One model call: text on success; otherwise why it failed (reason is "" for an empty reply)."""
+    text: str
+    reason: str = ""
+    status: Optional[int] = None
+    retry_after: Optional[float] = None   # seconds the gateway asked to wait (429)
+
+
+_RESET_AFTER_RE = re.compile(r"reset after\s+((?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)(?![a-z])\s*)+)", re.IGNORECASE)
+_DURATION_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)(?![a-z])", re.IGNORECASE)
+_DURATION_UNITS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+
+
+def _retry_after(response) -> Optional[float]:
+    """How long the gateway asked to wait: "(reset after 37s)" in the body or the Retry-After header."""
+    match = _RESET_AFTER_RE.search(str(getattr(response, "text", "") or ""))
+    if match:
+        return sum(float(n) * _DURATION_UNITS[unit.lower()] for n, unit in _DURATION_RE.findall(match.group(1)))
+    try:
+        return max(0.0, float((response.headers or {}).get("Retry-After")))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def ai_request(prompt: str, max_tokens: int = 8192, timeout: int = 90,
+               model: Optional[str] = None) -> AiReply:
+    """Call the configured OpenAI-compatible endpoint once. A failure is only logged: the caller decides
+    whether it is final (_queue_ai_failure) or there is still a retry or another model to try."""
     headers = {
         "Content-Type": "application/json",
     }
@@ -1452,23 +1478,31 @@ def _call_ai(prompt: str, max_tokens: int = 8192, timeout: int = 90,
     try:
         resp = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=timeout)
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"].strip()
+        text = resp.json()["choices"][0]["message"]["content"].strip()
     except requests.exceptions.Timeout:
         logger.error("OpenRouter API timeout")
-        _queue_ai_failure("timeout")
-        return ""
+        return AiReply("", "timeout")
     except requests.exceptions.HTTPError as e:
         status = e.response.status_code if e.response is not None else "?"
         body = e.response.text[:200] if e.response is not None else ""
         logger.error(f"OpenRouter HTTP error: {status} {body}")
-        _queue_ai_failure(f"HTTP {status}")
-        if status == 429:
-            return "RATE_LIMIT"
-        return ""
+        return AiReply("", f"HTTP {status}", status if isinstance(status, int) else None,
+                       _retry_after(e.response) if status == 429 else None)
     except Exception as e:
         logger.error(f"OpenRouter error: {e}")
-        _queue_ai_failure(type(e).__name__)
-        return ""
+        return AiReply("", type(e).__name__)
+    if text:
+        ai_mark.ok(payload["model"])
+    return AiReply(text)
+
+
+def _call_ai(prompt: str, max_tokens: int = 8192, timeout: int = 90,
+             model: Optional[str] = None) -> str:
+    """One call without retries: the text, "RATE_LIMIT" on HTTP 429, "" on any other failure."""
+    reply = ai_request(prompt, max_tokens=max_tokens, timeout=timeout, model=model)
+    if reply.reason:
+        _queue_ai_failure(reply.reason)
+    return "RATE_LIMIT" if reply.status == 429 else reply.text
 
 
 def _normalize_query(query: str) -> str:
@@ -2006,6 +2040,7 @@ def _handle_ai_query(update: Update, context: CallbackContext) -> None:
                 kb_text, kb_sources = "", []
             if kb_text:
                 _send_answer(update.message, _normalize_source_line(kb_text, kb_sources))
+                health_beat.ai_ok()
                 logger.info("KB answer sent for query: %r", query)
                 path = "kb"
                 return

@@ -32,6 +32,7 @@ class _Tmp(unittest.TestCase):
             'QUIET_LOG_PATH': os.path.join(self.tmp.name, 'quiet.jsonl'),
             'ADMIN_DIGEST_PATH': os.path.join(self.tmp.name, 'alerts.jsonl'),
             'KLEINANZEIGEN_EVENTS_PATH': os.path.join(self.tmp.name, 'ka.jsonl'),
+            'AI_OK_PATH': os.path.join(self.tmp.name, 'ai_ok.json'),
             'DIGEST_CTL_DIR': self.ctl,
             'DIGEST_OUT_DIR': '',
         })
@@ -86,7 +87,7 @@ class ErrorsPartTests(_Tmp):
         self.assertEqual(quiet[0][0], 'ai')
         self.assertEqual(quiet[0][2], 3)
 
-    def test_ten_ai_failures_are_broken(self):
+    def test_ten_ai_failures_without_a_later_answer_are_broken(self):
         for i in range(10):
             self.queue('ai:chain' if i % 2 else 'ai:call', '🟡 ИИ не ответил', self.now - 60 * (i + 1), kind='warn')
         with mock.patch.object(eq, '_ai_last_ok', return_value=self.now - 60):
@@ -100,6 +101,7 @@ class ErrorsPartTests(_Tmp):
             broken, _, _ = eq.errors_part(self.now)
         self.assertEqual(len(broken), 1)
         self.assertIn('последний удачный ответ', broken[0]['text'])
+        self.assertIn('удачных ответов не было', broken[0]['text'])
 
     def test_send_audit_is_one_short_line_with_one_link(self):
         body = ('🩺 <b>Самоперевірка відправок за добу</b>\nПідозрілих квартир: <b>4</b>, відправок: <b>90</b>.\n'
@@ -437,7 +439,9 @@ class AiRestartTests(_Tmp):
                                                                         'ai': {'last_ok': 0.0}}):
             broken, _, _ = eq.errors_part(self.now)
         self.assertEqual(len(broken), 1)
-        self.assertIn('с перезапуска', broken[0]['text'])
+        self.assertIn('после последнего сбоя', broken[0]['text'])
+        self.assertIn('удачных ответов не было', broken[0]['text'])
+        self.assertNotIn('последний удачный', broken[0]['text'])
 
     def test_a_good_answer_after_the_last_error_is_healed_even_if_long_ago(self):
         self.queue('ai:call', '🟡 ИИ-модель не ответила', self.now - 5 * 3600, kind='warn')
