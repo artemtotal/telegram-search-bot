@@ -8,6 +8,8 @@ import os
 import subprocess
 import sys
 
+import pytz
+
 from user_handlers import (
     anonymous_posts,
     bot_help,
@@ -120,7 +122,7 @@ def _next_sunday_3am_utc(now=None):
 # 03:00 on any day, not specifically Sunday.
 job.run_repeating(run_faq_learn, interval=604800, first=_next_sunday_3am_utc())
 # 27.12.2026: categories left without a model answer are picked up every night at 03:30 UTC, not a week later
-job.run_daily(run_faq_learn_missed, time=datetime.time(3, 30, tzinfo=datetime.timezone.utc))
+job.run_daily(run_faq_learn_missed, time=datetime.time(3, 30, tzinfo=pytz.utc))
 
 _qdrant_update_process = None
 

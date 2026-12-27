@@ -234,6 +234,16 @@ class WeeklyTests(_Tmp):
         self.assertFalse(eq.faq_stale(self.now))
 
 
+class ScheduleTests(unittest.TestCase):
+    def test_robot_uses_only_pytz_timezones(self):
+        """The scheduler accepts pytz only: datetime.timezone.utc stopped the bot at start on 27.12.2026."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "robot.py")
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertNotIn("tzinfo=datetime.timezone", source)
+        self.assertIn("run_faq_learn_missed, time=datetime.time(3, 30, tzinfo=pytz.utc)", source)
+
+
 class RetryAfterTests(unittest.TestCase):
     def test_how_long_the_gateway_asked_to_wait(self):
         for body, seconds in ((BUSY, 37), ("(reset after 1m 20s)", 80), ("reset after 2h", 7200),
