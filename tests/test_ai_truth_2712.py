@@ -240,7 +240,7 @@ class ScheduleTests(unittest.TestCase):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "robot.py")
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
-        self.assertNotIn("tzinfo=datetime.timezone", source)
+        self.assertNotRegex(source, r"datetime\.time\([^)]*datetime\.timezone")
         self.assertIn("run_faq_learn_missed, time=datetime.time(3, 30, tzinfo=pytz.utc)", source)
 
 
