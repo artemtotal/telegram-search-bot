@@ -407,7 +407,7 @@ def _proactive_answer(message, user, text: str, context: CallbackContext) -> boo
     status = "skipped"
     final = ""
     if body:
-        from user_handlers.msg_ai import _normalize_source_line
+        from user_handlers.source_line import normalize_source_line as _normalize_source_line
         final = _normalize_source_line(_proactive_text(body, text, context.bot.username or ""), sources[:3])
         if KB_PROACTIVE == "on":
             try:

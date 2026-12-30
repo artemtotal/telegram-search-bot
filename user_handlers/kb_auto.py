@@ -763,7 +763,7 @@ def process(message, user, text: str, context: CallbackContext) -> Tuple[bool, b
         if pre == "rules":
             final = body
         else:
-            from user_handlers.msg_ai import _normalize_source_line
+            from user_handlers.source_line import normalize_source_line as _normalize_source_line
 
             final = _normalize_source_line(kb_search._proactive_text(body, text, bot_username), sources[:3])
             if level == "B":

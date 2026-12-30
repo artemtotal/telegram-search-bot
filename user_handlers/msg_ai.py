@@ -23,6 +23,7 @@ from telegram.ext import CallbackContext, MessageHandler, Filters
 from database import Chat, DBSession, Message, SlowSearch, User
 from user_jobs.local_embeddings import LOCAL_COLLECTION
 from user_handlers import kb_search, search_speed
+from user_handlers.source_line import normalize_source_line as _normalize_source_line
 
 # ── ChromaDB (lazy init) ──────────────────────────────────────────────────
 _chroma_col = None
@@ -1385,37 +1386,6 @@ def _build_context(msgs: List[Dict]) -> str:
         total_len += len(line) + 1
     selected.sort(key=lambda t: t[0]["date"], reverse=True)
     return "\n".join(line for _, line in selected)
-
-
-def _normalize_source_line(answer: str, messages: List[Dict]) -> str:
-    """Replace model-generated author mentions with a verified message link."""
-    body_lines = [
-        line for line in (answer or "").splitlines()
-        if not re.match(r"^\s*(?:Джерело|Источник)\s*:", line, re.IGNORECASE)
-    ]
-    body = "\n".join(body_lines).rstrip()
-    sources = []
-    seen_links = set()
-    # Messages the answer actually quotes come first.
-    cited = [m for m in messages if m.get("link") and m["link"] in body]
-    for message in cited + [m for m in messages if m not in cited]:
-        link = message.get("link")
-        if not link or link in seen_links:
-            continue
-        seen_links.add(link)
-        sources.append(message)
-        if len(sources) >= 5:
-            break
-    if not sources:
-        return body
-
-    source_lines = []
-    for source in sources:
-        date = str(source.get("date") or "")[:10]
-        label = f"{date} — {source['link']}" if date else source["link"]
-        source_lines.append(f"• {label}")
-    suffix = "Джерела з чату:\n" + "\n".join(source_lines)
-    return f"{body}\n\n{suffix}" if body else suffix
 
 
 # ── OpenRouter / OmniRoute calls ──────────────────────────────────────────
