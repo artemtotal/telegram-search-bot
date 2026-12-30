@@ -380,7 +380,7 @@ class FreeDailyTest(Base_):
 
     def test_after_the_date_one_message_with_the_real_number_and_pay_button(self):
         self.tiers_env()
-        result = self.run_(AFTER + timedelta(hours=12))
+        result = self.run_(AFTER + timedelta(days=1, hours=12))
         self.assertEqual((result["sent"], result["skipped_zero"]), (1, 1))
         call = self.bot.send_message.call_args
         self.assertEqual(call.kwargs["chat_id"], FREE)
@@ -388,15 +388,21 @@ class FreeDailyTest(Base_):
         button = call.kwargs["reply_markup"].inline_keyboard[0][0]
         self.assertEqual(button.callback_data, "housing:pay:start")
 
+    def test_first_message_is_on_the_second_day(self):
+        self.tiers_env()
+        self.assertEqual(self.run_(datetime(2027, 1, 1, 12, 0))["sent"], 0)       # 01.01 13:00 по Берлину
+        self.bot.send_message.assert_not_called()
+        self.assertEqual(self.run_(datetime(2027, 1, 2, 12, 0))["sent"], 1)       # 02.01 13:00
+
     def test_silent_when_there_are_no_matching_flats(self):
         self.tiers_env()
         self.counts[FREE] = 0
-        self.assertEqual(self.run_(AFTER + timedelta(hours=12))["sent"], 0)
+        self.assertEqual(self.run_(AFTER + timedelta(days=1, hours=12))["sent"], 0)
         self.bot.send_message.assert_not_called()
 
     def test_not_more_than_once_a_day(self):
         self.tiers_env()
-        t0 = AFTER + timedelta(hours=12)
+        t0 = AFTER + timedelta(days=1, hours=12)
         self.assertEqual(self.run_(t0)["sent"], 1)
         again = self.run_(t0 + timedelta(hours=2))
         self.assertEqual((again["sent"], again["skipped_recent"]), (0, 1))
@@ -407,7 +413,7 @@ class FreeDailyTest(Base_):
         self.tiers_env()
         housing_tier.note_gone(FREE)
         self.addCleanup(housing_tier.clear_gone, FREE)
-        self.assertEqual(self.run_(AFTER + timedelta(hours=12))["sent"], 0)
+        self.assertEqual(self.run_(AFTER + timedelta(days=1, hours=12))["sent"], 0)
 
     def test_send_time_is_daytime_in_berlin(self):
         self.assertEqual((housing_free_daily.SEND_TIME.hour, housing_free_daily.SEND_TIME.minute), (13, 0))

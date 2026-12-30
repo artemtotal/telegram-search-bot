@@ -5,7 +5,8 @@
 N настоящее: сколько объявлений, впервые увиденных за последние 24 часа, подходят под его активные поиски
 (по всем площадкам, дубль считается раз). Нет подходящих (N = 0) - не пишем. Платным, их вторым аккаунтам,
 админу, заблокировавшим бота - не пишем. Не чаще раза в сутки (таблица housing_free_daily).
-До HOUSING_FREE_END и при HOUSING_TIERS=0 задание ничего не делает.
+До HOUSING_FREE_END и при HOUSING_TIERS=0 задание ничего не делает. В сам день HOUSING_FREE_END тоже: утром уходит
+рассылка «бесплатная версия выключена», второе сообщение в тот же день лишнее; первое суточное - на следующий день.
 """
 
 import logging
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 SEND_TIME = dtime(13, 0, tzinfo=pytz.timezone("Europe/Berlin"))
 WINDOW = timedelta(hours=24)
 MIN_GAP = timedelta(hours=20)
+FIRST_AFTER = timedelta(days=1)      # от HOUSING_FREE_END до первого суточного сообщения
 SEND_PAUSE_SECONDS = 0.1
 
 
@@ -122,10 +124,10 @@ def message(user_id: int, n: int) -> Tuple[str, InlineKeyboardMarkup]:
 
 def run(bot, now: Optional[datetime] = None, catalog: Optional[DayCatalog] = None,
         only: Optional[Set[int]] = None) -> Dict[str, int]:
-    """Одно прохождение. `now` - naive UTC. До конца бесплатной версии ничего не делает."""
+    """Одно прохождение. `now` - naive UTC. До конца бесплатной версии и в первый день без неё ничего не делает."""
     now = now or datetime.utcnow()
     result = {"sent": 0, "skipped_zero": 0, "skipped_recent": 0, "failed": 0}
-    if not housing_tiers.free_over(now):
+    if not housing_tiers.free_over(now - FIRST_AFTER):
         return result
     catalog = catalog or DayCatalog(now - WINDOW)
     for user_id in sorted(candidates(catalog) if only is None else only):

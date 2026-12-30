@@ -121,6 +121,12 @@ def free_over(now: Optional[datetime] = None) -> bool:
     return (now or datetime.utcnow()) >= end
 
 
+def free_end_label() -> str:
+    """Дата конца бесплатной версии для текстов: «01.01.2027» (по Берлину); "" без даты."""
+    end = free_end_utc()
+    return pytz.utc.localize(end).astimezone(BERLIN).strftime("%d.%m.%Y") if end else ""
+
+
 END_HINT_GAP_DAYS = 3
 
 
@@ -159,8 +165,7 @@ def end_hint(user_id: int, lang: str, now: Optional[datetime] = None) -> str:
         return ""
     finally:
         session.close()
-    local = pytz.utc.localize(end).astimezone(BERLIN)
-    return "\n\n" + i18n.t("tier.hint.free_end", lang, date=local.strftime("%d.%m.%Y"))
+    return "\n\n" + i18n.t("tier.hint.free_end", lang, date=free_end_label())
 
 
 # --- цены, сроки, скидки --------------------------------------------------------

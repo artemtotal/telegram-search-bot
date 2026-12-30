@@ -3,6 +3,7 @@
 
 import json
 import os
+import string
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ class EndedTextsTest(Base_):
         "housing.access.expired_free", "housing.trial.stopped", "housing.access.stop_text", "housing.pay.provisional_ended",
         "housing.matches.free_count", "housing.locked.text", "housing.faq.text", "pay.report.warn", "housing.card.only_one_active",
         "housing.card.second_paid", "web.only_one_active", "web.second_paid", "web.free_banner", "housing.free.footer",
+        "pay.report.vanished", "housing.digest.missed", "housing.missed.notice", "support.choose", "housing.trial.gone",
     ]
 
     def test_every_ended_text_exists_in_all_languages_and_is_not_the_old_one(self):
@@ -54,6 +56,21 @@ class EndedTextsTest(Base_):
         self.assertEqual(i18n.t("housing.access.expired_free", "ru", hours=2, price=5), old)       # тарифы выключены
         self.tiers_env(**FUTURE)
         self.assertEqual(i18n.t("housing.access.expired_free", "ru", hours=2, price=5), old)       # дата не прошла
+
+    def test_ended_texts_need_no_other_arguments_than_the_old_ones(self):
+        """Лишний {…} в новой строке оставил бы человеку сырой шаблон (i18n.t не падает)."""
+        fields = lambda text: {name for _t, name, _f, _c in string.Formatter().parse(text) if name}    # noqa: E731
+        for key in self.KEYS:
+            if key == "housing.faq.text":
+                continue
+            for lang in ("uk", "ru", "de"):
+                old, new = (fields(i18n._TRANSLATIONS[lang][k]) for k in (key, key + ".ended"))
+                extra = {"free_end"} if key == "pay.report.warn" else set()
+                self.assertLessEqual(new, old | extra, (key, lang))
+
+    def test_support_text_stops_calling_the_bot_free(self):
+        for lang, bad in (("ru", "есплатный"), ("uk", "езкоштовний"), ("de", "kostenlos")):
+            self.assertNotIn(bad, i18n._TRANSLATIONS[lang]["support.choose.ended"])
 
     def test_after_the_date_the_ended_text_is_used_everywhere_even_with_extra_arguments(self):
         self.tiers_env(**PAST)

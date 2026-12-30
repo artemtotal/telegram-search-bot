@@ -1,6 +1,7 @@
 """Личный отчёт перед концом подписки: только настоящие цифры человека,
 нулевые строки не показываются (25.11.2026)."""
 
+import os
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -283,6 +284,21 @@ class MessagesTest(ReportBase):
             self.assertNotIn("[[", text, lang)
             self.assertIn("<b>6</b>", text, lang)
             self.assertEqual(len(self._package_callbacks(markup)), 3, lang)
+
+    def test_warning_tells_the_truth_about_what_comes_after_the_term(self):
+        """Срок кончается после конца бесплатной версии: «перестанут приходить», хоть дата ещё не наступила."""
+        self._subscriber()
+        env = {"HOUSING_TIERS": "1", "HOUSING_FREE_END": self.end.strftime("%Y-%m-%d")}
+        words = {"uk": ("перестануть", "затримк"), "ru": ("перестанут", "задерж"), "de": ("keine Wohnungen mehr", "Verzögerung")}
+        with mock.patch.dict(os.environ, env):
+            for lang, (stops, delay) in words.items():
+                user_settings_store.set_language(USER, lang)
+                late = housing_pay_report.warning_message(USER, self.end + timedelta(days=2))[0].split("\n\n")[0]
+                self.assertIn(stops, late)
+                self.assertNotIn(delay, late)
+                self.assertNotIn("{", late)
+                early = housing_pay_report.warning_message(USER, self.end - timedelta(days=2))[0].split("\n\n")[0]
+                self.assertIn(delay, early)
 
     def test_warning_is_none_when_the_report_is_off_or_card_missing(self):
         self._subscriber()

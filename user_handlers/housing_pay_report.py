@@ -30,7 +30,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import i18n
 from database import DBSession, HousingLetterLog, HousingPayment, HousingSendLog
-from user_jobs import housing_missed, housing_tier
+from user_jobs import housing_missed, housing_tier, housing_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -284,8 +284,11 @@ def warning_message(user_id: int, expires_at: datetime, market=None):
         lang = i18n.get_lang(user_id)
         end = utc_now()
         block = build_block(user_id, subscription_period(user_id, end), end, lang, market)
+        # Срок кончается уже без бесплатной версии: говорим «перестанут приходить» и до этой даты (30.12.2026).
+        key = "pay.report.warn.ended" if housing_tiers.free_over(expires_at) else "pay.report.warn"
         parts = [i18n.t(
-            "pay.report.warn", lang, date=expires_at.strftime("%d.%m.%Y"), hours=housing_tier.free_delay_hours(),
+            key, lang, date=expires_at.strftime("%d.%m.%Y"), hours=housing_tier.free_delay_hours(),
+            free_end=housing_tiers.free_end_label(),
         )]
         if block["text"]:
             parts.append(block["text"])
