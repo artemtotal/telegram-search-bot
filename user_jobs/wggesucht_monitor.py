@@ -256,7 +256,10 @@ def _deliver(bot, people: _People, started: Dict[int, object]) -> int:
                 continue
             search = next((item for item in people.active(user_id)
                            if wggesucht_matching.matches(listing, item["criteria"], rooms)), None)
-            if search is None or not gate.due(user_id, listing):
+            if search is None:
+                continue
+            # Чи хоче людина кімнати, вже вирішив її пошук; спільне правило про суборенду дивиться лише на типи.
+            if not gate.due(user_id, dict(listing, room_chosen=listing["kind"] == "room")):
                 continue
             if not _enabled(user_id):
                 break

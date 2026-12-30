@@ -174,6 +174,29 @@ def get_any(search_id: int) -> Optional[Dict]:
         session.close()
 
 
+def set_criteria_key(search_id: int, user_id: int, key: str, value) -> bool:
+    """Одна позначка в умовах пошуку його власника; None — прибрати. Решта умов і записи площадок не змінюються."""
+    session = DBSession()
+    try:
+        row = (
+            session.query(HousingSearch)
+            .filter(HousingSearch.search_id == int(search_id), HousingSearch.user_id == int(user_id))
+            .first()
+        )
+        if row is None:
+            return False
+        criteria = json.loads(row.criteria or "{}")
+        if value is None:
+            criteria.pop(key, None)
+        else:
+            criteria[key] = value
+        row.criteria = json.dumps(criteria, ensure_ascii=False)
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
 def update(search_id: int, criteria: Optional[Dict] = None, coops: Optional[Iterable[str]] = None) -> None:
     """Картка фільтра (housing_card) змінює умови на місці, не пересоздаючи пошук."""
     session = DBSession()

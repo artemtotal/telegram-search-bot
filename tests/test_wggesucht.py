@@ -131,7 +131,9 @@ class MatchingTests(unittest.TestCase):
         self.assertTrue(matching.matches(room, dict(ROOM_ONLY, max_price_warm_eur=450), True))
         self.assertFalse(matching.matches(room, dict(ROOM_ONLY, max_price_warm_eur=449), True))
         self.assertFalse(matching.matches(room, dict(ROOM_ONLY, max_price_eur=300), True))
-        self.assertFalse(matching.matches(room, dict(ROOM_ONLY, min_area_m2=20), True))
+        self.assertTrue(matching.matches(room, dict(ROOM_ONLY, min_area_m2=50), True))     # межа — для квартир
+        self.assertFalse(matching.matches(room, dict(ROOM_ONLY, max_area_m2=15), True))
+        self.assertFalse(matching.matches(flat(size="40 m&sup2;"), {"min_area_m2": 50}, True))
         self.assertTrue(matching.matches(room, dict(ROOM_ONLY, min_rooms=2), True))
 
     def test_place_is_never_guessed(self):
@@ -283,6 +285,14 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("Источник: WG-Gesucht", sent["caption"])
         self.assertTrue(sent["reply_markup"].inline_keyboard[0][0].url.endswith(".1003.html"))
         self.assertTrue(sent["photo"].startswith("https://img.wg-gesucht.de/"))
+
+    def test_rooms_button_brings_rooms_past_the_common_sublet_rule(self):
+        self.searches = [self.search(1, USER, {"property_types": [], "wg_rooms": True, "min_area_m2": 50})]
+        monitor.sublet.wants_rooms.return_value = False
+        self.scan()
+        self.show("1003")
+        self.assertEqual(self.scan()["sent"], 1)
+        self.assertIs(self.gate.due.call_args.args[1]["room_chosen"], True)
 
     def test_refused_photo_falls_back_to_text(self):
         self.scan()

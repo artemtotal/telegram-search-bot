@@ -38,7 +38,7 @@ from telegram.ext import CallbackContext, CallbackQueryHandler
 
 import i18n
 from user_handlers import housing_monitor as hm
-from user_handlers import housing_wg_link
+from user_handlers import housing_wg_link, housing_wg_rooms
 from user_jobs import (
     coop_offers, housing_area, housing_journey_store, housing_search_store, housing_text_wait, housing_tier, housing_wbs,
     jobcenter_tables, propotsdam_store,
@@ -385,6 +385,7 @@ def card_keyboard(search: Dict, lang: str, viewer_id: int = 0) -> InlineKeyboard
         rows.append([InlineKeyboardButton(
             _t("btn.wbs", lang, value=wbs_label(criteria.get("wbs"), lang)), callback_data=f"{PREFIX}wb",
         )])
+    rows += housing_wg_rooms.card_row(search, lang)
     rows += housing_wg_link.card_row(criteria, viewer_id, lang, f"{PREFIX}wg")
     owner = int(search["user_id"])
     admin_view = int(viewer_id) == hm.ADMIN_ID and owner != hm.ADMIN_ID
@@ -1120,6 +1121,9 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
     lang = i18n.get_lang(user.id)
     parts = query.data.split(":")
     action = parts[1] if len(parts) > 1 else ""
+    if action in housing_wg_rooms.ACTIONS:      # кнопки з розсилки: картка для них не потрібна
+        housing_wg_rooms.handle(update, context, action, parts[2] if len(parts) > 2 else "")
+        return
     st = _state(context)
 
     if action in ("pl", "pc", "pr"):
@@ -1212,6 +1216,10 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
         else:
             query.answer(_t("saved", lang))
         _show(update, context)
+    elif action in (housing_wg_rooms.CARD_ON, housing_wg_rooms.CARD_OFF):
+        note = housing_wg_rooms.card_press(_number, search, action == housing_wg_rooms.CARD_ON, lang)
+        query.answer()
+        _show(update, context, note=note)
     elif action == "wg":
         query.answer()
         text, keyboard = housing_wg_link.screen(

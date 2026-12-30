@@ -94,11 +94,25 @@ def _within(value: Optional[float], low: Any, high: Any) -> bool:
     return value is None or ((low is None or value >= low) and (high is None or value <= high))
 
 
+# Позначка пошуку «показувати кімнати з WG-Gesucht» (кнопка, user_handlers/housing_wg_rooms.py): True / False;
+# немає — діє вибір типів. Інші площадки її не читають.
+ROOMS_KEY = "wg_rooms"
+
+
+def rooms_on(criteria: Dict[str, Any]) -> bool:
+    flag = criteria.get(ROOMS_KEY)
+    return "room" in (criteria.get("property_types") or []) if flag is None else bool(flag)
+
+
 def matches(listing: Dict[str, Any], criteria: Dict[str, Any], wants_rooms: bool) -> bool:
-    """`wants_rooms` — людина обрала кімнати хоч в одному своєму пошуку (sublet.wants_rooms)."""
+    """`wants_rooms` — людина обрала «Кімнати в WG» серед типів хоч в одному пошуку (sublet.wants_rooms):
+    від цього залежать тимчасові квартири. Кнопка «показувати кімнати» їх не додає, лише кімнати."""
     types = criteria.get("property_types") or []
+    min_area = criteria.get("min_area_m2")
     if listing.get("kind") == "room":
-        if "room" not in types:
+        # «Від 50 м²» людина писала про квартиру; кімнати бувають 10–25 м², тож до них нижню межу не беремо.
+        min_area = None
+        if not rooms_on(criteria):
             return False
     else:
         if types and "apartment" not in types:
@@ -111,7 +125,7 @@ def matches(listing: Dict[str, Any], criteria: Dict[str, Any], wants_rooms: bool
         return False
     warm, area = _num(listing.get("price_warm_eur")), _num(listing.get("area_m2"))
     return (
-        _within(area, criteria.get("min_area_m2"), criteria.get("max_area_m2"))
+        _within(area, min_area, criteria.get("max_area_m2"))
         and _within(warm, criteria.get("min_price_warm_eur"), criteria.get("max_price_warm_eur"))
         and rent_bounds.missing_price_within(
             None, warm, area, _num(criteria.get("max_price_eur")), _num(criteria.get("max_price_warm_eur")))
@@ -122,8 +136,8 @@ def region_wanted(region: str, criteria: Dict[str, Any]) -> bool:
     """Чи читати місто заради цього пошуку. Берлін — лише заради тих, хто шукає там кімнату."""
     area, types = criteria.get("area"), criteria.get("property_types") or []
     if region == "potsdam":
-        return (not types or "room" in types or "apartment" in types) and housing_area.touches_potsdam(area)
-    return "room" in types and housing_area.touches_berlin(area)
+        return (not types or "apartment" in types or rooms_on(criteria)) and housing_area.touches_potsdam(area)
+    return rooms_on(criteria) and housing_area.touches_berlin(area)
 
 
 # --- картка ---------------------------------------------------------------------------------------

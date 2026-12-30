@@ -413,6 +413,8 @@ class DeliveryGate:
         return self._first_seen.get(str(listing.get("listing_key") or ""))
 
     def _sublet_unwanted(self, user_id: int, listing: Dict) -> bool:
+        if listing.get("room_chosen"):      # WG-Gesucht: кімнату людина обрала окремою кнопкою (wggesucht_monitor)
+            return False
         if not (sublet.is_sublet(listing.get("title")) or sublet.is_room_sized(listing.get("area_m2"))):
             return False
         user_id = int(user_id)

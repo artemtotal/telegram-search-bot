@@ -11,18 +11,19 @@
 вгадувати не можна (інше число = інше місто), тому там головна сторінка.
 
 Вимикачі: housing_wg_link і housing_wg_source у /app/config/bot_switches.json (діє без перезапуску) або змінні оточення:
-true/1 — усім, [id, id] чи "id,id" — лише цим людям; немає ключа чи false/0 — нікому (за замовчуванням).
+true/1 — усім, "paid" — усім, у кого зараз діє підписка (housing_tier.premium_user_ids), [id, id] чи "id,id" — лише цим людям; немає ключа чи false/0 — нікому (за замовчуванням).
 """
 
-from typing import Any, Dict, Optional
-
+import logging
 import os
+import time
+from typing import Any, Dict, FrozenSet, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import i18n
 from user_handlers import switches
-from user_jobs import housing_area
+from user_jobs import housing_area, housing_tier, wggesucht_matching
 
 ENV_NAME = "HOUSING_WG_LINK"
 SWITCH_KEY = "housing_wg_link"
@@ -34,6 +35,10 @@ CITY_URLS = {
     housing_area.BERLIN_CODE: "https://www.wg-gesucht.de/wg-zimmer-in-Berlin.8.0.1.0.html",
 }
 _ON = ("1", "true", "on", "yes")
+PAID = "paid"
+PAID_TTL_SECONDS = 60
+_paid: Dict[str, Any] = {"at": None, "ids": frozenset()}
+logger = logging.getLogger(__name__)
 
 
 def enabled(user_id: Any) -> bool:
@@ -42,6 +47,18 @@ def enabled(user_id: Any) -> bool:
 
 def source_enabled(user_id: Any) -> bool:
     return _listed(SOURCE_ENV_NAME, SOURCE_SWITCH_KEY, user_id)
+
+
+def _paid_ids() -> FrozenSet[int]:
+    """Платні зараз. Список питаємо щонайбільше раз на хвилину, а не на кожне оголошення."""
+    now = time.monotonic()
+    if _paid["at"] is None or now - _paid["at"] >= PAID_TTL_SECONDS:
+        try:
+            _paid["ids"] = frozenset(housing_tier.premium_user_ids())
+        except Exception:
+            logger.exception("Could not read the paid users, keeping the previous list")
+        _paid["at"] = now
+    return _paid["ids"]
 
 
 def _listed(env_name: str, key: str, user_id: Any) -> bool:
@@ -54,6 +71,8 @@ def _listed(env_name: str, key: str, user_id: Any) -> bool:
         text = str(raw or "").strip().lower()
         if text in _ON:
             return True
+        if text == PAID:
+            return str(user_id).isdigit() and int(user_id) > 0 and int(user_id) in _paid_ids()
         ids = text.split(",")
     try:
         user = int(user_id)
@@ -63,8 +82,9 @@ def _listed(env_name: str, key: str, user_id: Any) -> bool:
 
 
 def wants_room(criteria: Optional[Dict]) -> bool:
-    """Лише явний вибір «Кімнати в WG»: усі три позначки (порожній список) кімнатою не вважаються."""
-    return "room" in ((criteria or {}).get("property_types") or [])
+    """Лише явний вибір «Кімнати в WG» або кнопка «показувати кімнати»: усі три позначки (порожній список)
+    кімнатою не вважаються."""
+    return wggesucht_matching.rooms_on(criteria or {})
 
 
 def search_url(area: Optional[Dict]) -> str:

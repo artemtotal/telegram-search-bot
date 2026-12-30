@@ -6293,6 +6293,8 @@ def _finalize_multi_filter(message, context: CallbackContext, state: dict) -> No
     search_id = None
     criteria = _search_criteria_from_state(state)
     if members:
+        if replaced and "wg_rooms" in replaced["criteria"]:      # кнопка «показувати кімнати» переживає зміну фільтра
+            criteria["wg_rooms"] = replaced["criteria"]["wg_rooms"]
         search_id = housing_search_store.create(user_id, criteria, members, coops)
     _sync_coop_subscriptions(user_id)
 
