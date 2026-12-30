@@ -37,6 +37,8 @@ _RETRIABLE = (
 _INDEX_RE = re.compile(r"message #(\d+)")
 # Рекламные баннеры порталов (Vonovia: «зелёный ток»), а не фото квартиры.
 _PLACEHOLDER_RE = re.compile(r"/CAMP-", re.I)
+# Картинки WG-Gesucht лише показываем по ссылке с их сервера, сами не скачиваем (решение владельца 30.12.2026).
+_LINK_ONLY_HOSTS = ("img.wg-gesucht.de",)
 
 
 # 28.11.2026: след последней отправки фото в этом потоке; DeliveryGate.sent() превращает его в одну строку журнала.
@@ -99,7 +101,7 @@ def _public_http(url: str) -> bool:
         parts = urlparse(url)
     except ValueError:
         return False
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.hostname in _LINK_ONLY_HOSTS:
         return False
     try:
         address = ipaddress.ip_address(parts.hostname)

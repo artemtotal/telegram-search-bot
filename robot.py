@@ -60,6 +60,7 @@ from user_jobs import vonovia_monitor
 from user_jobs import immoscout_monitor
 from user_jobs import inberlin_monitor
 from user_jobs import ohnemakler_monitor
+from user_jobs import wggesucht_monitor
 from user_jobs import coop_offers
 from user_jobs import housing_missed
 from user_jobs import housing_letter_store
@@ -251,6 +252,12 @@ if ohnemakler_monitor.CHECK_ENABLED:
         interval=ohnemakler_monitor.CHECK_INTERVAL_SECONDS,
         first=500,
     )
+# WG-Gesucht (30.12.2026): рідкий обхід списку; поки в bot_switches.json нікого не ввімкнено, запитів немає.
+job.run_repeating(
+    wggesucht_monitor.check_job,
+    interval=wggesucht_monitor.CHECK_INTERVAL_SECONDS,
+    first=560,
+)
 # Кооперативи Берліна: нові посилання на сторінках пропозицій (етап 9, 02.11.2026).
 if coop_offers.CHECK_ENABLED:
     job.run_repeating(coop_offers.check_job, interval=coop_offers.CHECK_INTERVAL_SECONDS, first=530)

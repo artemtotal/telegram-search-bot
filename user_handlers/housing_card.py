@@ -329,8 +329,9 @@ def card_text(number: int, search: Dict, lang: str, pointer: Optional[str] = Non
     if show_place or criteria.get("wbs"):
         lines.append(("wbs", _t("line.wbs", lang, value=wbs_label(criteria.get("wbs"), lang))))
     types = hm.normalize_property_types(criteria.get("property_types"))
-    if "immowelt" in sources and types and len(types) < len(hm.PROPERTY_TYPE_KEYS):
-        lines.append(("ptypes", _t("line.ptypes", lang, value=", ".join(
+    wg_on = housing_wg_link.source_enabled(search.get("user_id"))
+    if ("immowelt" in sources or wg_on) and types and len(types) < len(hm.PROPERTY_TYPE_KEYS):
+        lines.append(("ptypes", i18n.t("housing.wg.line_types" if wg_on else "housing.card.line.ptypes", lang, value=", ".join(
             i18n.t(f"housing.ptype.{key}", lang) for key in types
         ))))
     body = "\n".join(("👉 " if key == pointer else "▪️ ") + text for key, text in lines)
@@ -778,7 +779,7 @@ def _sources_screen(update: Update, context: CallbackContext) -> None:
             callback_data=f"{PREFIX}bc",
         )])
     wg_hint = ""
-    if "immowelt" in sources and "immowelt" in covering:
+    if ("immowelt" in sources and "immowelt" in covering) or housing_wg_link.source_enabled(update.effective_user.id):
         types = set(st.get("draft_ptypes") or [])
         rows.append([
             InlineKeyboardButton(
@@ -1213,7 +1214,8 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
         _show(update, context)
     elif action == "wg":
         query.answer()
-        text, keyboard = housing_wg_link.screen(search["criteria"].get("area"), lang, f"{PREFIX}open")
+        text, keyboard = housing_wg_link.screen(
+            search["criteria"].get("area"), lang, f"{PREFIX}open", housing_wg_link.source_enabled(user.id))
         hm._edit_or_reply(update, text, keyboard, True)
     elif action == "src":
         _load_drafts(context, search)

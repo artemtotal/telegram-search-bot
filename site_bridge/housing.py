@@ -310,6 +310,9 @@ def _listing_models() -> dict:
     from database import ImmoweltListing
     models = dict(_hm()._LISTING_MODELS)
     models.setdefault("immowelt", ImmoweltListing)
+    # WG-Gesucht (30.12.2026): отдельный источник за выключателем, в общем списке моделей его нет намеренно.
+    from user_jobs import wggesucht_store
+    models.setdefault(wggesucht_store.SOURCE, wggesucht_store.WgGesuchtListing)
     return models
 
 

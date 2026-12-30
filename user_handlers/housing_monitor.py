@@ -3589,6 +3589,7 @@ SOURCE_LABEL = {
     "immoscout": "ImmoScout24",
     "inberlin": "inberlinwohnen",
     "ohnemakler": "ohne-makler.net",
+    "wggesucht": "WG-Gesucht",
     "all": "усі джерела",
     # Labels come straight from coop_watchdog.COOPERATIVES - one source of
     # truth for the human-readable name of each cooperative.
@@ -5791,7 +5792,7 @@ def _finish_multi_districts(update: Update, context: CallbackContext, all_distri
         state["districts_selected"] = []
     query.answer()
     lang = i18n.get_lang(update.effective_user.id)
-    if "immowelt" in (state.get("sources_selected") or []):
+    if "immowelt" in (state.get("sources_selected") or []) or housing_wg_link.source_enabled(update.effective_user.id):
         _ask_property_types(query, state, lang, update.effective_user.id)
         return
     _ask_jobcenter(query, state, lang)
@@ -5817,7 +5818,7 @@ def _ask_property_types(query, state: dict, lang: str, user_id: int = 0) -> None
         state["property_types_selected"] = list(PROPERTY_TYPE_KEYS)
     state["step"] = "property_types"
     query.edit_message_text(
-        i18n.t("housing.ptype.question", lang) + housing_wg_link.hint(user_id, lang), parse_mode="HTML",
+        housing_wg_link.type_question(user_id, lang), parse_mode="HTML",
         reply_markup=_property_types_keyboard(state["property_types_selected"], lang),
     )
 
@@ -5837,7 +5838,7 @@ def _toggle_property_type(update: Update, context: CallbackContext, key: str) ->
     query.answer()
     lang = i18n.get_lang(update.effective_user.id)
     query.edit_message_text(
-        i18n.t("housing.ptype.question", lang) + housing_wg_link.hint(update.effective_user.id, lang), parse_mode="HTML",
+        housing_wg_link.type_question(update.effective_user.id, lang), parse_mode="HTML",
         reply_markup=_property_types_keyboard(selected, lang),
     )
 

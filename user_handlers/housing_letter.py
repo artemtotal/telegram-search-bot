@@ -35,6 +35,7 @@ from database import (
 )
 from user_jobs import housing_letter_store as store
 from user_jobs import housing_tier
+from user_jobs import wggesucht_store
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ LISTING_MODELS = {
     "immoscout": ImmoscoutListing,
     "inberlin": InberlinListing,
     "ohnemakler": OhnemaklerListing,
+    wggesucht_store.SOURCE: wggesucht_store.WgGesuchtListing,
 }
 SOURCE_LABEL = {
     "immowelt": "Immowelt", "propotsdam": "ProPotsdam", "semmelhaack": "SEMMELHAACK",
@@ -58,6 +60,7 @@ SOURCE_LABEL = {
     "locals": "locals®", "karlmarx": "Karl Marx", "vonovia": "Vonovia", "immoscout": "ImmoScout24",
     "inberlin": "inberlinwohnen",
     "ohnemakler": "ohne-makler.net",
+    wggesucht_store.SOURCE: wggesucht_store.LABEL,
 }
 # Захист від зациклення кнопки «Інший варіант» - листів на людину за день.
 DAILY_LIMIT = 20

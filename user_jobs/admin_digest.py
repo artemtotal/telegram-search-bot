@@ -48,6 +48,7 @@ _STATUS_TABLES = {
     "schoba": "schoba_status",
     "semmelhaack": "semmelhaack_status",
     "vonovia": "vonovia_status",
+    "wggesucht": "wggesucht_status",
 }
 
 
