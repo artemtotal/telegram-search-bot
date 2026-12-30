@@ -38,6 +38,7 @@ from telegram.ext import CallbackContext, CallbackQueryHandler
 
 import i18n
 from user_handlers import housing_monitor as hm
+from user_handlers import housing_wg_link
 from user_jobs import (
     coop_offers, housing_area, housing_journey_store, housing_search_store, housing_text_wait, housing_tier, housing_wbs,
     jobcenter_tables, propotsdam_store,
@@ -383,6 +384,7 @@ def card_keyboard(search: Dict, lang: str, viewer_id: int = 0) -> InlineKeyboard
         rows.append([InlineKeyboardButton(
             _t("btn.wbs", lang, value=wbs_label(criteria.get("wbs"), lang)), callback_data=f"{PREFIX}wb",
         )])
+    rows += housing_wg_link.card_row(criteria, viewer_id, lang, f"{PREFIX}wg")
     owner = int(search["user_id"])
     admin_view = int(viewer_id) == hm.ADMIN_ID and owner != hm.ADMIN_ID
     delete = (
@@ -775,6 +777,7 @@ def _sources_screen(update: Update, context: CallbackContext) -> None:
             ("✅ " if st.get("draft_berlin_coops", True) else "☐ ") + _t("btn.berlin_coops", lang, n=coop_offers.count()),
             callback_data=f"{PREFIX}bc",
         )])
+    wg_hint = ""
     if "immowelt" in sources and "immowelt" in covering:
         types = set(st.get("draft_ptypes") or [])
         rows.append([
@@ -783,6 +786,7 @@ def _sources_screen(update: Update, context: CallbackContext) -> None:
             )
             for key in hm.PROPERTY_TYPE_KEYS
         ])
+        wg_hint = housing_wg_link.hint(update.effective_user.id, lang)
     rows.append([
         InlineKeyboardButton(_t("btn.save", lang), callback_data=f"{PREFIX}sok"),
         InlineKeyboardButton(_t("btn.back", lang), callback_data=f"{PREFIX}open"),
@@ -790,7 +794,7 @@ def _sources_screen(update: Update, context: CallbackContext) -> None:
     text = _t("sources_text", lang)
     if not housing_area.covers_potsdam(place):
         text += "\n\n" + _t("place_note_outside", lang)
-    hm._edit_or_reply(update, text, InlineKeyboardMarkup(rows), True)
+    hm._edit_or_reply(update, text + wg_hint, InlineKeyboardMarkup(rows), True)
 
 
 def _load_drafts(context: CallbackContext, search: Dict) -> None:
@@ -1207,6 +1211,10 @@ def handle_callback(update: Update, context: CallbackContext) -> None:
         else:
             query.answer(_t("saved", lang))
         _show(update, context)
+    elif action == "wg":
+        query.answer()
+        text, keyboard = housing_wg_link.screen(search["criteria"].get("area"), lang, f"{PREFIX}open")
+        hm._edit_or_reply(update, text, keyboard, True)
     elif action == "src":
         _load_drafts(context, search)
         query.answer()

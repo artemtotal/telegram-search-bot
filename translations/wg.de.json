@@ -1,0 +1,8 @@
+{
+  "housing.wg.btn": "🛏 Zimmer auf WG-Gesucht",
+  "housing.wg.open": "🔎 Suche öffnen",
+  "housing.wg.hint": "🛏 WG-Zimmer werden meist auf WG-Gesucht angeboten. Der Bot liest dieses Portal nicht: Dafür ist dessen Zustimmung nötig. Wenn Sie ein Zimmer suchen, lassen Sie „WG-Zimmer“ angehakt und entfernen Sie mindestens ein anderes Häkchen: Dann erscheint in der Filterkarte der Knopf „Zimmer auf WG-Gesucht“.",
+  "housing.wg.screen": "🛏 <b>Zimmer auf WG-Gesucht</b>\n\nAnzeigen von dort schickt der Bot nicht. Das Portal kann Sie aber selbst per E-Mail über neue Angebote informieren:\n\n{step1}\n2️⃣ Suchen Sie auf der Seite mit der Liste „Suchauftrag einrichten“ und geben Sie Ihre E-Mail-Adresse ein. Eventuell müssen Sie sich anmelden oder die Adresse bestätigen.\n3️⃣ Die E-Mails kommen von WG-Gesucht: Schauen Sie auch im Spam-Ordner nach. Abbestellen können Sie über „Suchauftrag deaktivieren“ am Ende der E-Mail.\n\nDie Filter des Bots gelten für diese E-Mails nicht. Zahlen Sie keine Kaution, bevor Sie das Zimmer gesehen haben.",
+  "housing.wg.step1": "1️⃣ Tippen Sie auf „Suche öffnen“: Es öffnen sich Zimmer in {city}. Dort können Sie Miete (Max. Miete), Größe (Min. Größe) und Datum (frei ab) einstellen.",
+  "housing.wg.step1_home": "1️⃣ Tippen Sie auf „Suche öffnen“: Es öffnet sich die Startseite. Wählen Sie dort Ihre Stadt und „WG-Zimmer“."
+}

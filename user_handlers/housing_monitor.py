@@ -24,6 +24,7 @@ from user_handlers import housing_mappe
 from user_handlers import housing_max
 from user_handlers import housing_payment
 from user_handlers import housing_leave
+from user_handlers import housing_wg_link
 from user_handlers import housing_found, housing_pay_report, housing_pay_survey, housing_referral, housing_winback
 from user_jobs import admin_digest, housing_packages, housing_pay_store, housing_tiers
 from user_jobs import housing_resume_guard  # noqa: F401  (таблиця housing_filter_pause - при старті)
@@ -5791,7 +5792,7 @@ def _finish_multi_districts(update: Update, context: CallbackContext, all_distri
     query.answer()
     lang = i18n.get_lang(update.effective_user.id)
     if "immowelt" in (state.get("sources_selected") or []):
-        _ask_property_types(query, state, lang)
+        _ask_property_types(query, state, lang, update.effective_user.id)
         return
     _ask_jobcenter(query, state, lang)
 
@@ -5810,13 +5811,13 @@ def _property_types_keyboard(selected, lang: str = "uk") -> InlineKeyboardMarkup
     return InlineKeyboardMarkup(rows)
 
 
-def _ask_property_types(query, state: dict, lang: str) -> None:
+def _ask_property_types(query, state: dict, lang: str, user_id: int = 0) -> None:
     """Квартири / будинки / кімнати в WG — лише для Immowelt; спершу позначені всі."""
     if state.get("property_types_selected") is None:
         state["property_types_selected"] = list(PROPERTY_TYPE_KEYS)
     state["step"] = "property_types"
     query.edit_message_text(
-        i18n.t("housing.ptype.question", lang), parse_mode="HTML",
+        i18n.t("housing.ptype.question", lang) + housing_wg_link.hint(user_id, lang), parse_mode="HTML",
         reply_markup=_property_types_keyboard(state["property_types_selected"], lang),
     )
 
@@ -5836,7 +5837,8 @@ def _toggle_property_type(update: Update, context: CallbackContext, key: str) ->
     query.answer()
     lang = i18n.get_lang(update.effective_user.id)
     query.edit_message_text(
-        i18n.t("housing.ptype.question", lang), parse_mode="HTML", reply_markup=_property_types_keyboard(selected, lang),
+        i18n.t("housing.ptype.question", lang) + housing_wg_link.hint(update.effective_user.id, lang), parse_mode="HTML",
+        reply_markup=_property_types_keyboard(selected, lang),
     )
 
 
