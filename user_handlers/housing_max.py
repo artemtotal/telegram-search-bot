@@ -122,6 +122,8 @@ def handle_start(update: Update, context: CallbackContext, payload: str) -> None
     if not housing_tiers.tiers_on() or not housing_tiers.feature_enabled(housing_tiers.INVITE):
         context.bot.send_message(chat_id=user_id, text=_t("guest.unknown", lang))
         return
+    from user_jobs import housing_resume_guard
+    housing_resume_guard.after_free_gap(user_id)        # накопленное за время без тарифа разом не шлём
     result = housing_guest_store.accept(code, user_id)
     key = {"ok": "guest.accepted", "unknown": "guest.unknown", "own": "guest.own", "paid": "guest.paid",
            "taken": "guest.taken", "owner_ended": "guest.owner_ended"}.get(result, "guest.unknown")

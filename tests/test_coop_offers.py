@@ -78,6 +78,16 @@ class CoopStateTests(_Db):
         housing_search_store.create(7, {}, [("immoscout", potsdam_scout)])
         self.assertEqual(coop_offers.recipients(), {8})
 
+    def test_after_the_free_version_only_paid_people_are_told(self):
+        for user_id in (8, 11):
+            scout = immoscout_store.create_filter(user_id=user_id, title="t", area=BERLIN)
+            housing_search_store.create(user_id, {"area": BERLIN}, [("immoscout", scout)])
+        with mock.patch.object(coop_offers.housing_tier, "premium_user_ids", return_value={11, 12}):
+            with mock.patch.object(coop_offers.housing_tiers, "free_over", return_value=False):
+                self.assertEqual(coop_offers.recipients(), {8, 11})
+            with mock.patch.object(coop_offers.housing_tiers, "free_over", return_value=True):
+                self.assertEqual(coop_offers.recipients(), {11})
+
     def test_the_job_sends_each_new_offer_to_each_recipient(self):
         bot = mock.Mock()
         pages = {"html": PAGE}

@@ -319,10 +319,10 @@ class ReceiptTests(PayBridgeCase):
         with self.assertRaises(Refuse):                  # не последний выбор
             pay.receipt(USER, "uk", {"payment_id": first, "data": b64(JPG)})
         s = self.session()
-        s.query(HousingPayment).get(second).created_at = datetime.utcnow() - timedelta(days=4)
+        s.query(HousingPayment).get(second).created_at = datetime.utcnow() - timedelta(days=7)
         s.commit()
         s.close()
-        with self.assertRaises(Refuse):                  # окно 3 дня как в чате
+        with self.assertRaises(Refuse):                  # окно 6 дней как в чате
             pay.receipt(USER, "uk", {"payment_id": second, "data": b64(JPG)})
         self.assertEqual(self.admin_calls(), [])
 

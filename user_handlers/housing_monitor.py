@@ -2787,6 +2787,8 @@ def grant_paid_months(target_id: int, name: str, months: int, resume_filters: bo
     except Exception:
         logger.exception("Could not check the gift days of %s", target_id)
     expires_at = _add_months(base, months)
+    from user_jobs import housing_resume_guard
+    housing_resume_guard.after_free_gap(target_id)      # накопичене за час без тарифу разом не шлемо
     housing_access_store.grant_access(target_id, name, expires_at=expires_at)
     if resume_filters:
         # Switches back on any filters left paused from before 27.09.2026, when

@@ -1,7 +1,7 @@
 """Висящие состояния без срока (23.12.2026).
 
 * Оплата жилья «жду чек» (`awaiting_receipt`): человек выбрал пакет и не прислал
-  чек. Чек к ней и так принимается только 3 дня (`housing_payment.RECEIPT_WINDOW`),
+  чек. Чек к ней принимается 6 дней (`housing_payment.RECEIPT_WINDOW`),
   а напоминание идёт на 24–72 ч (`housing_pay_nudge`), но запись висела вечно: на
   23.12 их 9, старейшая с 28.10. Старше `HOUSING_PAY_RECEIPT_EXPIRE_DAYS` (7) дней
   → `expired`. Человеку ничего не пишем; отправленные чеки (`sent`) не трогаем —
@@ -59,7 +59,7 @@ def expire_payments(now: Optional[datetime] = None) -> int:
     from database import DBSession, HousingPayment
 
     now = now or datetime.utcnow()
-    # 24.12.2026 (стык с автопроверкой чеков, pay_autocheck): срок не короче окна приёма чека (RECEIPT_WINDOW, 3 дня) +
+    # 24.12.2026 (стык с автопроверкой чеков, pay_autocheck): срок не короче окна приёма чека (RECEIPT_WINDOW) +
     # сутки. Тогда «жду чек», к которому ещё можно прислать чек (open_payment в чате и на сайте), не истекает
     # посреди его проверки, даже если HOUSING_PAY_RECEIPT_EXPIRE_DAYS поставить меньше; чек к уже истёкшей
     # оплате не принимается вовсе (open_payment берёт только awaiting_receipt и sent).

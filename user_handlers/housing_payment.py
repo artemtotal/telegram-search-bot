@@ -43,8 +43,9 @@ UAH_ROUND_TO = 10
 EUR_UAH_RATE = float(os.getenv("HOUSING_EUR_UAH_RATE", "50") or 50)
 # Квитанція, надіслана пізніше, ніж за стільки після вибору місяців, уже не
 # вважається оплатою - людина могла давно передумати й надіслати фото до
-# чогось іншого.
-RECEIPT_WINDOW = timedelta(days=3)
+# чогось іншого. 31.12.2026: було 3 дні, але вибір тарифу висить «жду чек» 7 днів (housing_stale_states), і чек,
+# надісланий на 4-й день, бот мовчки пропускав: ні людині, ні адміну нічого.
+RECEIPT_WINDOW = timedelta(days=6)
 # Текст замість квитанції: нагадуємо, що потрібне фото, лише одразу після
 # показу реквізитів, щоб не перехоплювати звичайні повідомлення пізніше.
 TEXT_REMINDER_WINDOW = timedelta(hours=2)
@@ -95,6 +96,16 @@ def _current_expiry(user_id: int) -> Optional[datetime]:
     if housing_pay_store.gift_running(user_id) is not None:
         return None
     return row.expires_at
+
+
+def _has_endless_access(user_id: int) -> bool:
+    """Доступ без дати закінчення (виданий вручну). Оплата поставила б йому термін, тож адмін має це бачити."""
+    session = DBSession()
+    try:
+        row = session.query(HousingAccessUser).get(int(user_id))
+        return bool(row is not None and row.active and not row.is_trial and row.expires_at is None)
+    finally:
+        session.close()
 
 
 def until_found_expiry(user_id: int) -> Optional[datetime]:
@@ -259,6 +270,8 @@ def _grant_provisional(payment: HousingPayment) -> Optional[datetime]:
     if recent is not None:
         return None
     until = utc_now() + PROVISIONAL
+    from user_jobs import housing_resume_guard
+    housing_resume_guard.after_free_gap(user_id)        # накопичене за час без тарифу разом не шлемо
     housing_access_store.grant_access(user_id, payment.display_name, expires_at=until)
     if payment.tier:
         housing_tiers.store_tier(user_id, payment.tier, None, None)
@@ -715,6 +728,8 @@ def _admin_caption(payment: HousingPayment, user_id: int, note: str = "") -> str
     if referral_line:
         lines.append(referral_line)
     expiry = _current_expiry(user_id)
+    if payment.status not in ("approved", "rejected") and _has_endless_access(user_id):
+        lines.append("⚠️ Зараз доступ <b>безстроковий</b>: «Дозволити» замінить його на оплачений термін.")
     if payment.provisional_until:
         lines.append(
             f"⏳ До перевірки видано 1 день миттєвих сповіщень "

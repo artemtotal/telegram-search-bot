@@ -130,6 +130,49 @@ def rebase_filter(source: str, filter_id: int) -> int:
     return marked
 
 
+def after_free_gap(user_id: int) -> int:
+    """Перед включением подписки тому, кто сейчас без неё, когда бесплатной версии уже нет (HOUSING_FREE_END).
+
+    Его поиски всё это время активны, а квартиры DeliveryGate не слал и доставленными не отмечал: после оплаты
+    первый же обход прислал бы всё накопленное разом. Правило то же, что у долгой паузы: последние 24 часа
+    (HOUSING_RESUME_REBASE_HOURS) придут, более старое помечается отправленным. Возвращает число пометок."""
+    try:
+        from user_handlers import housing_monitor as hm
+        from user_jobs import housing_tier, housing_tiers
+
+        if not enabled() or not housing_tiers.free_over() or housing_tier.is_premium(int(user_id)):
+            return 0
+        cutoff = utc_now() - rebase_after()
+        marked = 0
+        for source in hm._LOCAL_SOURCE_MODULES:
+            local = _local(source)
+            if local is None:
+                continue
+            store, matching, model = local
+            filters = store.list_filters(user_id=int(user_id), active_only=True)
+            if not filters:
+                continue
+            session = DBSession()
+            try:
+                old = [store.listing_to_dict(row) for row in session.query(model)
+                       .filter(model.is_active.is_(True), model.first_seen_at < cutoff).all()]
+            finally:
+                session.close()
+            delivered = store.delivered_pairs() if old else set()
+            for filt in filters:
+                filter_id = int(filt["filter_id"])
+                for listing in old:
+                    key = str(listing.get("listing_key") or "")
+                    if key and (filter_id, key) not in delivered and matching.matches_filter(listing, filt):
+                        store.mark_delivered(filter_id, key)
+                        marked += 1
+        logger.info("Subscription after the free version ended: %s old flats marked as sent", marked)
+        return marked
+    except Exception:
+        logger.exception("Could not rebase the filters before switching the subscription on")
+        return 0
+
+
 def before_activate(source: str, filter_id: int, user_id: Optional[int] = None) -> int:
     """Перед включением фильтра. Возвращает, сколько пар помечено базой (0 - не перебазировали)."""
     try:

@@ -31,7 +31,7 @@ import requests
 
 import i18n
 from database import CoopOfferLink, DBSession
-from user_jobs import housing_area, housing_search_store, housing_tier, immoscout_store
+from user_jobs import housing_area, housing_search_store, housing_tier, housing_tiers, immoscout_store
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +163,8 @@ def recipients() -> Set[int]:
             continue
         if any(source == "immoscout" and int(fid) in active_scout for source, fid in search["members"]):
             users.add(int(search["user_id"]))
+    if housing_tiers.free_over():      # безкоштовної версії немає: пропозиції кооперативів теж лише за тарифом
+        users &= housing_tier.premium_user_ids()
     return users
 
 

@@ -272,6 +272,8 @@ def claim_gift(update: Update, context: CallbackContext) -> None:
         )
         return
     until = now + timedelta(days=gift_days())
+    from user_jobs import housing_resume_guard
+    housing_resume_guard.after_free_gap(uid)            # накопленное за время без тарифа разом не шлём
     housing_access_store.grant_access(uid, housing_monitor._display_name(user), expires_at=until)
     # Иначе ежедневная проверка сразу пришлёт «через 3 дня закончится подписка».
     housing_access_store.mark_notice_sent(uid)
